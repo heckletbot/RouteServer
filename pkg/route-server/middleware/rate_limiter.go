@@ -124,6 +124,13 @@ func StopRateLimiter() {
 	}
 }
 
+func AllowRequestGlobal(path string) (bool, error) {
+	if globalRateLimiter == nil {
+		return true, nil
+	}
+	return globalRateLimiter.AllowRequest(path)
+}
+
 // AllowRequest checks if a request should be allowed
 func (rl *RateLimiter) AllowRequest(path string) (bool, error) {
 	// Check if path is exempt

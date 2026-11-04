@@ -505,12 +505,12 @@ func PostPrefillStreamProcessResponse(res *http.Response, ctx *PipelineContext, 
 		if ctx.IsLayerWise {
 			passTokenTime++
 		}
-		bodyBytes, rsError, details, finishReason = handler.WritePrefillStreamRes(ctx.GetRequestCtx().MainGinCtx, ctx.RequestContext.ParsedRequest, res,
+		bodyBytes, rsError, details, finishReason = handler.WritePrefillStreamRes(ctx.GinContext(), ctx.RequestContext.ParsedRequest, res,
 			ctx.RequestContext.Tracer.Tracer, ctx.GetPerfMetrics(), instanceId, phase.StageName(), ctx.InferManager.WorkerEventCollector, passTokenTime, ctx.RequestContext.ForceReuseFirstToken)
 		if details != nil {
 			ctx.FinishReason = finishReason
 			// return non-stream error, reset the Header
-			ctx.GetRequestCtx().MainGinCtx.Writer.Header().Set("Content-Type", "application/json")
+			ctx.GinContext().Writer.Header().Set("Content-Type", "application/json")
 			ctx.GetGinCtxMutex().Unlock()
 			return rsError, details
 		}

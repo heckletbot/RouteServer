@@ -109,10 +109,21 @@ func (i *InferFailPhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.RSErr
 		var retCode int
 
 		ctx.GetGinCtxMutex().Lock()
-		if ctx.GetRequestCtx().IsStreamResponse {
-			retCode = handler.ProcessStreamRequestError(ctx.ClientGinCtx, ctx.RequestContext.RsErr, ctx.GetTracer().Tracer, ctx.FinishReason, ctx.RequestContext.HasDoneWritten)
-		} else {
-			retCode = handler.ProcessRequestError(ctx.ClientGinCtx, ctx.RequestContext.RsErr, ctx.GetTracer().Tracer, ctx.FinishReason)
+		switch ctx.ReqSource.Type() {
+		case GRPCRequest:
+			if stream := ctx.GrpcStream(); stream != nil {
+				retCode = handler.ProcessGrpcRequestError(stream, ctx.RequestContext.RsErr, ctx.GetTracer().Tracer, ctx.FinishReason)
+			}
+		case HttpRequest:
+			if ginCtx := ctx.GinContext(); ginCtx != nil {
+				if ctx.GetRequestCtx().IsStreamResponse {
+					retCode = handler.ProcessStreamRequestError(ginCtx, ctx.RequestContext.RsErr, ctx.GetTracer().Tracer, ctx.FinishReason, ctx.RequestContext.HasDoneWritten)
+				} else {
+					retCode = handler.ProcessRequestError(ginCtx, ctx.RequestContext.RsErr, ctx.GetTracer().Tracer, ctx.FinishReason)
+				}
+			}
+		default:
+			logger.Log().Warnf("request [%s] unknown transport type: %s", ctx.RequestId(), ctx.ReqSource.Type())
 		}
 		ctx.GetGinCtxMutex().Unlock()
 		if retCode != 0 {

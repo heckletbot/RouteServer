@@ -606,7 +606,7 @@ func createTestPipelineContext(t *testing.T, requestBody map[string]interface{},
 	ginCtx.Request = httpReq
 
 	assert.NoError(t, err)
-	ctx := NewPipelineContext(ginCtx, pipelineInfer)
+	ctx := NewPipelineContext(&GinRequestSource{Ctx: ginCtx}, pipelineInfer)
 
 	return ctx
 }

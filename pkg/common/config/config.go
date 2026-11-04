@@ -116,6 +116,12 @@ type ServerConfig struct {
 	MaxRequestBodySizeMB             int64                 `yaml:"max-request-body-size-mb"`
 	EnableOpsAPIsOnServicePort       bool                  `yaml:"enable-ops-apis-on-service-port"`
 	AnthropicErrorTypeConfigFileName string                `yaml:"anthropic-error-type-config-file-name"`
+	GrpcServer                       *GrpcServerConfig     `yaml:"grpc-server,omitempty"`
+}
+
+type GrpcServerConfig struct {
+	Enabled bool `yaml:"enabled"`
+	Port    int  `yaml:"port"`
 }
 
 type HttpConfig struct {
@@ -175,6 +181,24 @@ type InstanceManagerCfg struct {
 	URIWhitelist       []WhitelistEntry   `yaml:"broadcast-request-whitelist"`
 	HealthCheckConfig  *HealthCheckConfig `yaml:"health-check-config,omitempty"`
 	RequiredRoles      []string           `yaml:"required-roles"`
+	// K8sSource enables watching InferencePool CRD + Pods for dynamic instance
+	// discovery. When non-nil, the K8s source replaces the static route-table.
+	K8sSource *K8sSourceConfig `yaml:"k8s-source,omitempty"`
+}
+
+// K8sSourceConfig configures dynamic instance discovery from K8s.
+type K8sSourceConfig struct {
+	// Enabled toggles K8s CRD-based instance discovery.
+	Enabled bool `yaml:"enabled"`
+	// PoolName is the InferencePool CRD name to watch.
+	PoolName string `yaml:"pool-name"`
+	// PoolNamespace is the namespace of the InferencePool (defaults to the
+	// RS pod's own namespace when empty).
+	PoolNamespace string `yaml:"pool-namespace"`
+	// Kubeconfig path; empty = in-cluster config.
+	Kubeconfig string `yaml:"kubeconfig"`
+	// ResyncPeriodMs is the informer full-resync interval (default 30000).
+	ResyncPeriodMs int `yaml:"resync-period-ms" default:"30000"`
 }
 
 type PassiveHealthCheckCfg struct {

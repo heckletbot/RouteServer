@@ -192,8 +192,9 @@ func WriteNonStreamRes(ctx *gin.Context, generateReq utils.GenerateRequest, deco
 	if nonStreamError != nil {
 		return usage, nonStreamError, finishReason
 	}
-	if ctx.GetString(constant.RewriteRequestID) != "" {
-		rawBytes = RewriteRequestID(rawBytes, ctx.GetString(constant.RewriteRequestID), 1)
+	rewriteReqID := ctx.Request.Header.Get(constant.XRequestId)
+	if rewriteReqID != "" {
+		rawBytes = RewriteRequestID(rawBytes, rewriteReqID, 1)
 	}
 
 	if isLayerwise && len(firstTokenBody) > 0 {
@@ -455,7 +456,7 @@ func WriteStreamResV1(ctx *gin.Context, generateReq utils.GenerateRequest, decod
 	}
 
 	writeTimeout := options.GetConfig().ServerConfig.ClientWriteTimeoutMs
-	ew := NewEventTrackingWriter(ctx.Writer, passTokenTime, writeTimeout, ctx.ClientIP(), ctx.GetString(constant.RewriteRequestID), func() {
+	ew := NewEventTrackingWriter(ctx.Writer, passTokenTime, writeTimeout, ctx.ClientIP(), ctx.Request.Header.Get(constant.XRequestId), func() {
 		now := time.Now()
 		perfMetrics.FirstDTokenTime = now
 		if !firstTokenFromPrefill.Load() {
@@ -554,7 +555,7 @@ func WritePrefillStreamRes(ctx *gin.Context, generateReq utils.GenerateRequest,
 	}
 
 	totalBuf = truncateBuffer(totalBuf, len(totalBuf), passTokenTime)
-	totalBuf = RewriteRequestID(totalBuf, ctx.GetString(constant.RewriteRequestID), -1)
+	totalBuf = RewriteRequestID(totalBuf, ctx.Request.Header.Get(constant.XRequestId), -1)
 	err := WriteBuffer(ctx, true, &totalBuf, len(totalBuf), nil)
 	if err != nil {
 		details := utils.DetailsFromError(http.StatusOK, err)

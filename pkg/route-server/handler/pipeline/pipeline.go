@@ -397,19 +397,20 @@ func (p *Pipeline) preparePipeline(ctx *PipelineContext) *errs.RSError {
 	reqCtx := ctx.GetRequestCtx()
 	// only the main pipeline will recompute req id
 	if p.isMain {
-		parsedReq, err := request.NewBasicRequestImplForPipeline(ctx.ClientGinCtx.Request)
+		parsedReq, err := request.NewBasicRequestImplForPipeline(ctx.ReqSource.HTTPRequest())
 		// Generate tracer first, then process error
 		reqCtx.ParsedRequest = parsedReq
 		reqId := ctx.RequestId()
-		tracer := trace.NewTracer(ctx.ClientGinCtx, ctx.InferManager.Cfg.TraceCfg, reqId, ctx.ClientGinCtx.Request.Header)
+		tracer := trace.NewTracer(ctx.ReqSource.Context(), ctx.InferManager.Cfg.TraceCfg, reqId, ctx.ReqSource.Header())
 		ctx.SetTracer(&tracer)
 		if err != nil {
 			return errs.NewRSMaError(errs.BadReqErr.BuildArgs(
 				fmt.Sprintf("fail to create generate request: %v", err)), constant.StagePrepare)
 		}
-		reqCtx.ParsedRequest.SetRequestId(request.GetInferRequestId(&ctx.ClientGinCtx.Request.Header, ctx.IsChat()))
-		extraInfo := request.RewriteRequestIDDetail(ctx.ClientGinCtx)
-		tracer.E2ECtx = tracer.Tracer.StartSpan(ctx.ClientGinCtx.Request.Context(), trace.RequestSpanE2E, extraInfo, trace.GtLogPermission)
+		reqHeader := ctx.ReqSource.Header()
+		reqCtx.ParsedRequest.SetRequestId(request.GetInferRequestId(&reqHeader, ctx.IsChat()))
+		extraInfo := request.RewriteRequestIDDetailForPipeline(reqHeader)
+		tracer.E2ECtx = tracer.Tracer.StartSpan(ctx.ReqSource.Context(), trace.RequestSpanE2E, extraInfo, trace.GtLogPermission)
 
 		cancelCtx, err := ctx.InferManager.RunningRequestManager.NewReqCancelCtx(reqId, tracer.Tracer)
 		if err != nil {

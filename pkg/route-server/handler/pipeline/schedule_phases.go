@@ -231,7 +231,7 @@ func ScheduleInstanceRequest(ctx *PipelineContext, instanceType string, stageNam
 	}()
 
 	scheduleRes, err := ctx.InferManager.SchedulerMgr.
-		DispatchRequest(ctx.ClientGinCtx.Request.Context(), subCtx, nil,
+		DispatchRequest(ctx.ReqSource.Context(), subCtx, nil,
 			ctx.GetTracer().Tracer, ctx.BlackId(instanceType), scheduler.RemoteRequestInfo{IsLocal: true})
 
 	if scheduleRes != nil {

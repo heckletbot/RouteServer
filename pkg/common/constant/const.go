@@ -135,6 +135,7 @@ const (
 	LayerwiseMMMode  = "Layerwise-CPCD"
 	MetaServerMode   = "MetaServer-CDCP"
 	MetaServerMMMode = "MetaServer-CPCD"
+	PDEPPMode        = "PD-EPP"
 
 	TextType = "text"
 

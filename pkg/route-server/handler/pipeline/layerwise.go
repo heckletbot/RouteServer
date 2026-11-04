@@ -119,7 +119,7 @@ func (m *MetaServicePrepare) ExecutePhase(context *PipelineContext) (rsError *er
 func parseMetaRequest(context *PipelineContext) error {
 	startTime := time.Now()
 
-	req := context.ClientGinCtx.Request
+	req := context.ReqSource.HTTPRequest()
 	bodyBytes, err := io.ReadAll(req.Body)
 	if err != nil {
 		return err
@@ -205,7 +205,7 @@ func (l *LayerwiseErrorPhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.
 	} else {
 		tracer.Tracer.Event("", "metaserver_error", fmt.Sprintf("request [%s] run fail phase but no rsError is found", ctx.RequestId()))
 	}
-	ctx.ClientGinCtx.Writer.WriteHeader(http.StatusServiceUnavailable)
+	ctx.ReqSource.GinContext().Writer.WriteHeader(http.StatusServiceUnavailable)
 	return nil
 }
 
@@ -220,7 +220,7 @@ type LayerwiseSuccessPhase struct {
 }
 
 func (m *LayerwiseSuccessPhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.RSError) {
-	ctx.ClientGinCtx.Status(http.StatusOK)
+	ctx.ReqSource.GinContext().Status(http.StatusOK)
 	tracer := ctx.GetTracer()
 	// todo: add cost logging
 	tracer.Tracer.Event("", trace.TraceEventReceiveMetaServerDone, fmt.Sprintf("metaserver request success for request [%s]", ctx.RequestId()))
