@@ -1649,6 +1649,20 @@ func (m *MockClusterService) PersistInstanceFailures(failures map[string]*utils.
 	return nil
 }
 
+// ApplyInstanceChanges mirrors the real ClusterService: broadcast locally
+// discovered instances to every applier without persisting them.
+func (m *MockClusterService) ApplyInstanceChanges(added map[string]*config.Route, removed []string, reason string) error {
+	for _, applier := range m.appliers {
+		if len(added) > 0 {
+			applier.OnAddInstance(added, reason)
+		}
+		if len(removed) > 0 {
+			applier.OnRemoveInstance(removed, reason)
+		}
+	}
+	return nil
+}
+
 func (m *MockClusterService) RegisterStateApplier(applier cluster.StateApplier) {
 	m.appliers = append(m.appliers, applier)
 }

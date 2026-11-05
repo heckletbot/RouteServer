@@ -152,6 +152,14 @@ type ClusterService interface {
 	HandleLeavePeer(names []string, reason string) error
 	HandleNewInstance(req *InstanceJoinRequest) error
 	HandleLeaveInstance(req *InstanceLeaveRequest, leaveReason string) error
+	// ApplyInstanceChanges applies instance changes observed by a local source
+	// (e.g. Kubernetes discovery) exactly like an admin join/leave: the change
+	// is written into the cluster state and then broadcast to every
+	// StateApplier through the normal diff path, so appliers cannot tell
+	// discovered instances from any other instance.
+	// Returns an error when this replica cannot write the state (e.g. etcd
+	// non-leader, or configmap mode which does not support instance writes).
+	ApplyInstanceChanges(added map[string]*config.Route, removed []string, reason string) error
 	PersistInstanceFailures(failures map[string]*utils.InstanceFailureRecord) error
 	RegisterStateApplier(applier StateApplier)
 	GetApplierNames() []string

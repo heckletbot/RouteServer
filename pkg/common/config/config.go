@@ -199,6 +199,19 @@ type K8sSourceConfig struct {
 	Kubeconfig string `yaml:"kubeconfig"`
 	// ResyncPeriodMs is the informer full-resync interval (default 30000).
 	ResyncPeriodMs int `yaml:"resync-period-ms" default:"30000"`
+	// RoleLabelKey is the Pod label that carries the RS role. This is an RS
+	// convention (the GIE InferencePool spec has no role field); defaults to
+	// routeserver.io/role.
+	RoleLabelKey string `yaml:"role-label-key"`
+	// RoleDefault is the role assigned to Pods without the label; defaults to
+	// "decode". Set to "-" to skip unlabeled Pods instead (fail closed).
+	RoleDefault string `yaml:"role-default"`
+	// RoleMap maps raw label values to RS roles; empty means the built-in
+	// decode/prefill/encode projection.
+	RoleMap map[string]string `yaml:"role-map"`
+	// DebounceMs coalesces bursts of informer events into one reconcile
+	// (default 100).
+	DebounceMs int `yaml:"debounce-ms"`
 }
 
 type PassiveHealthCheckCfg struct {

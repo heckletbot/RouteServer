@@ -333,6 +333,36 @@ func (ecs *EtcdClusterService) HandleLeavePeer(names []string, reason string) er
 	return nil
 }
 
+// ApplyInstanceChanges persists locally-discovered instances into etcd through
+// the same write path as an admin join/leave. The etcd watch then feeds the
+// normal state-update path, so every applier on every replica observes the
+// change exactly as if it had been made by the scaling API.
+//
+// Only the leader can write; followers return the leader error and retry on the
+// next reconcile (they receive the change through their own etcd watch anyway).
+func (ecs *EtcdClusterService) ApplyInstanceChanges(added map[string]*config.Route, removed []string, reason string) error {
+	if len(added) == 0 && len(removed) == 0 {
+		return nil
+	}
+
+	if len(added) > 0 {
+		req := &cluster.InstanceJoinRequest{Instances: added}
+		if err := ecs.HandleNewInstance(req); err != nil {
+			return err
+		}
+	}
+	if len(removed) > 0 {
+		req := &cluster.InstanceLeaveRequest{InstanceNames: removed}
+		if err := ecs.HandleLeaveInstance(req, reason); err != nil {
+			return err
+		}
+	}
+
+	logger.Log().Infof("etcd applied local instance changes, +%d -%d, reason [%s]",
+		len(added), len(removed), reason)
+	return nil
+}
+
 func (ecs *EtcdClusterService) HandleNewInstance(req *cluster.InstanceJoinRequest) error {
 	if err := ecs.ensureLeader(); err != nil {
 		return err

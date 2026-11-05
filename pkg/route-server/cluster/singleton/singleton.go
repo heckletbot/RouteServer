@@ -53,6 +53,51 @@ func (s *SingletonClusterService) PersistInstanceFailures(failures map[string]*u
 	return nil
 }
 
+// ApplyInstanceChanges writes locally-discovered instances into the in-memory
+// state and broadcasts the delta with the same reason an admin join/leave uses,
+// so appliers cannot tell discovered instances apart.
+//
+// The route map is replaced copy-on-write: State() hands out the state pointer
+// without a lock, so mutating the map in place would risk a concurrent map
+// read/write panic while the discovery loop is running.
+func (s *SingletonClusterService) ApplyInstanceChanges(added map[string]*config.Route, removed []string, reason string) error {
+	if len(added) == 0 && len(removed) == 0 {
+		return nil
+	}
+
+	s.stateMutex.Lock()
+	routes := make(map[string]*config.Route, len(s.localState.InstanceRoutes)+len(added))
+	for id, route := range s.localState.InstanceRoutes {
+		routes[id] = route
+	}
+	for id, route := range added {
+		if id == "" || route == nil {
+			continue
+		}
+		copied := *route
+		routes[id] = &copied
+	}
+	for _, id := range removed {
+		delete(routes, id)
+	}
+	next := *s.localState
+	next.InstanceRoutes = routes
+	s.localState = &next
+	s.stateMutex.Unlock()
+
+	for _, listener := range s.appliers {
+		if len(added) > 0 {
+			listener.OnAddInstance(added, constant.InstanceChangeReasonSynced)
+		}
+		if len(removed) > 0 {
+			listener.OnRemoveInstance(removed, constant.InstanceChangeReasonSynced)
+		}
+	}
+	logger.Log().Infof("singleton applied local instance changes, +%d -%d, reason [%s]",
+		len(added), len(removed), reason)
+	return nil
+}
+
 func (s *SingletonClusterService) HandleNewInstance(req *cluster.InstanceJoinRequest) error {
 	s.stateMutex.Lock()
 	defer s.stateMutex.Unlock()
