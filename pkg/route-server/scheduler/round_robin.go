@@ -109,7 +109,8 @@ func (r *RoundRobin) GetUpdateInterval() int64 {
 	return -1
 }
 
-func (r *RoundRobin) DispatchRequest(request utils.GenerateRequest, params map[string]string, insBlackMap map[string]interface{}) (string, bool, error) {
+func (r *RoundRobin) DispatchRequest(request utils.GenerateRequest, params map[string]string,
+	insBlackMap, insAllowMap map[string]interface{}) (string, bool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	nodesCount := int64(len(r.instances))
@@ -126,14 +127,12 @@ func (r *RoundRobin) DispatchRequest(request utils.GenerateRequest, params map[s
 	var idx int64
 	skipped := false
 	for idx = 0; idx < nodesCount; idx++ {
-		if insBlackMap != nil {
-			_, exist := insBlackMap[r.instances[(offset+idx)%nodesCount]]
-			if exist {
-				skipped = true
-				continue
-			}
+		candidate := r.instances[(offset+idx)%nodesCount]
+		if scheduler.SkipCandidate(candidate, insBlackMap, insAllowMap) {
+			skipped = true
+			continue
 		}
-		return r.instances[(offset+idx)%nodesCount], skipped, nil
+		return candidate, skipped, nil
 	}
 	return "", skipped, nil
 }

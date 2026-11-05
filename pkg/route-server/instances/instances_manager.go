@@ -71,6 +71,7 @@ type Manager interface {
 			testSuccess bool, errDetails *errs.RSError),
 		clusterService cluster.ClusterService, pdBlacklistManager *health.PDLinkBlacklistManager)
 	GetInstanceClient(id string) (instanceclient.InstanceClient, error)
+	GetInstanceIDsByEndpoints(role string, endpoints []string) []string
 	Stop()
 	GetAllInstance() []*config.Route
 	SnapshotUnhealthyInstances()
@@ -158,6 +159,38 @@ type InstanceManager struct {
 
 	// Cluster service
 	clusterService cluster.ClusterService
+}
+
+// GetInstanceIDsByEndpoints maps an endpoint list ("ip:port", e.g. a gateway
+// endpoint-subset hint) to the ids of the available instances of the given role.
+//
+// The returned slice is never nil: an empty slice means "the hint matched no
+// instance", which callers translate into "nothing is allowed" rather than
+// "no restriction".
+func (m *InstanceManager) GetInstanceIDsByEndpoints(role string, endpoints []string) []string {
+	ids := make([]string, 0, len(endpoints))
+	if len(endpoints) == 0 {
+		return ids
+	}
+
+	wanted := make(map[string]struct{}, len(endpoints))
+	for _, ep := range endpoints {
+		if ep != "" {
+			wanted[ep] = struct{}{}
+		}
+	}
+
+	m.routeMapMutex.RLock()
+	defer m.routeMapMutex.RUnlock()
+	for id, inst := range m.available[role] {
+		if inst == nil {
+			continue
+		}
+		if _, ok := wanted[utils.EndpointKey(inst.IP, inst.Port)]; ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (m *InstanceManager) GetAvailable() map[string]map[string]*client.Instance {

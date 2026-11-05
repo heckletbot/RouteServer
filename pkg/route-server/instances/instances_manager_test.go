@@ -1917,6 +1917,35 @@ func TestInstanceManager_GetAvailable(t *testing.T) {
 	assert.Equal(t, 1, len(avail[constant.Prefill]))
 }
 
+// TestInstanceManager_GetInstanceIDsByEndpoints tests mapping an endpoint list
+// (e.g. a gateway endpoint-subset hint) to instance ids of one role.
+func TestInstanceManager_GetInstanceIDsByEndpoints(t *testing.T) {
+	m := &InstanceManager{available: make(map[string]map[string]*client.Instance)}
+	m.available[constant.Decode] = map[string]*client.Instance{
+		"decode-1": {ID: "decode-1", IP: "10.0.1.15", Port: 8080},
+		"decode-2": {ID: "decode-2", IP: "10.0.1.16", Port: 8080},
+		"decode-3": {ID: "decode-3", IP: "10.0.1.17", Port: 8080},
+		"decode-4": nil,
+	}
+	m.available[constant.Prefill] = map[string]*client.Instance{
+		"prefill-1": {ID: "prefill-1", IP: "10.0.1.15", Port: 8080},
+	}
+
+	ids := m.GetInstanceIDsByEndpoints(constant.Decode, []string{"10.0.1.15:8080", "10.0.1.17:8080"})
+	assert.ElementsMatch(t, []string{"decode-1", "decode-3"}, ids)
+
+	// role scoping: the prefill instance on the same endpoint is not returned.
+	assert.Empty(t, m.GetInstanceIDsByEndpoints(constant.Prefill, []string{"10.0.1.16:8080"}))
+
+	// no match -> non-nil empty slice ("nothing allowed", not "no restriction").
+	noMatch := m.GetInstanceIDsByEndpoints(constant.Decode, []string{"10.0.1.99:8080"})
+	assert.NotNil(t, noMatch)
+	assert.Empty(t, noMatch)
+
+	// empty hint -> empty result without touching the map.
+	assert.Empty(t, m.GetInstanceIDsByEndpoints(constant.Decode, nil))
+}
+
 // TestInstanceManager_GetHealthStatsUpdater test GetHealthStatsUpdater
 func TestInstanceManager_GetHealthStatsUpdater(t *testing.T) {
 	healthCache := NewInstanceHealthCache(nil, newTestHealthCheckConfig())

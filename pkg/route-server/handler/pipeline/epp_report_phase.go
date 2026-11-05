@@ -23,6 +23,7 @@ import (
 	"route-server/pkg/common/errs"
 	common_infer "route-server/pkg/common/infer"
 	"route-server/pkg/common/logger"
+	"route-server/pkg/common/utils"
 	"route-server/pkg/route-server/handler"
 )
 
@@ -113,7 +114,8 @@ func (p *EPPReportPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 			continue
 		}
 
-		endpoint := instanceClient.GetEndpoint()
+		// The protocol mandates "<ip:port>", the client exposes an "http://ip:port" URL.
+		endpoint := utils.EndpointFromURL(instanceClient.GetEndpoint())
 		headers[m.HeaderKey] = endpoint
 		metadata[m.HeaderKey] = endpoint
 		logger.Log().Debugf("EPP write_back: %s -> %s (%s)", m.HeaderKey, endpoint, m.InstanceType)

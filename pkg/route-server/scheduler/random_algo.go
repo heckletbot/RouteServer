@@ -163,23 +163,22 @@ func (t *TestScheduler) GetUpdateInterval() int64 {
 }
 
 func (t *TestScheduler) DispatchRequest(request utils.GenerateRequest,
-	params map[string]string, insBlackMap map[string]interface{}) (string, bool, error) {
+	params map[string]string, insBlackMap, insAllowMap map[string]interface{}) (string, bool, error) {
 	t.mutex.RLock()
 	defer t.mutex.RUnlock()
-	selectNum := len(t.Ids)
-	if len(t.Ids) == len(insBlackMap) {
-		return "", true, nil
+	if len(t.Ids) == 0 {
+		return "", false, nil
 	}
+	selectNum := len(t.Ids)
 	start := rand.Intn(len(t.Ids))
 	skipped := false
 	for i := 0; i < selectNum; i++ {
-		_, exist := insBlackMap[t.Ids[(start+i)%len(t.Ids)]]
-		if exist {
+		candidate := t.Ids[(start+i)%len(t.Ids)]
+		if scheduler.SkipCandidate(candidate, insBlackMap, insAllowMap) {
 			skipped = true
 			continue
-		} else {
-			return t.Ids[(start+i)%len(t.Ids)], skipped, nil
 		}
+		return candidate, skipped, nil
 	}
 	return "", skipped, nil
 }

@@ -313,7 +313,7 @@ var _ = ginkgo.Describe("APCScheduler", func() {
 
 			ginkgo.It("should return error", func() {
 				request := createTestRequest("req-1", "test-model", constant.Prefill, 100, constant.APCStrategyHash)
-				instance, retry, err := apcScheduler.DispatchRequest(request, nil, nil)
+				instance, retry, err := apcScheduler.DispatchRequest(request, nil, nil, nil)
 				gomega.Expect(err).To(gomega.HaveOccurred())
 				gomega.Expect(instance).To(gomega.BeEmpty())
 				gomega.Expect(retry).To(gomega.BeFalse())
@@ -327,7 +327,7 @@ var _ = ginkgo.Describe("APCScheduler", func() {
 
 			ginkgo.It("should return error", func() {
 				request := createTestRequest("req-1", "test-model", constant.Prefill, 100, constant.APCStrategyHash)
-				instance, retry, err := apcScheduler.DispatchRequest(request, nil, nil)
+				instance, retry, err := apcScheduler.DispatchRequest(request, nil, nil, nil)
 				gomega.Expect(err).To(gomega.HaveOccurred())
 				gomega.Expect(instance).To(gomega.BeEmpty())
 				gomega.Expect(retry).To(gomega.BeFalse())
@@ -337,7 +337,7 @@ var _ = ginkgo.Describe("APCScheduler", func() {
 		ginkgo.Context("with valid prefill request", func() {
 			ginkgo.It("should dispatch successfully and update load", func() {
 				request := createTestRequest("req-1", "test-model", constant.Prefill, 100, constant.APCStrategyHash)
-				instance, retry, err := apcScheduler.DispatchRequest(request, nil, nil)
+				instance, retry, err := apcScheduler.DispatchRequest(request, nil, nil, nil)
 				gomega.Expect(err).ToNot(gomega.HaveOccurred())
 				gomega.Expect(instance).ToNot(gomega.BeEmpty())
 				gomega.Expect(retry).To(gomega.BeFalse())

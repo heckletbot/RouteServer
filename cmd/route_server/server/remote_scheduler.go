@@ -82,7 +82,8 @@ func (rsh *RemoteScheduleHandler) HandleSchedule(ctx *gin.Context) {
 
 func (rsh *RemoteScheduleHandler) doHandleSchedule(ctx context.Context, request *scheduler.RemoteScheduleRequest,
 	tracer trace.RequestTracer) (*scheduler.ScheduleResponse, error) {
-	res, err := rsh.manager.DispatchRequest(ctx, request.Request, request.Params, tracer, request.PreInstanceId,
+	res, err := rsh.manager.DispatchRequest(ctx, request.Request, request.Params,
+		utils.SliceToMap(request.AllowIDs), tracer, request.PreInstanceId,
 		scheduler.RemoteRequestInfo{
 			IsLocal:      false,
 			WorkerId:     request.WorkerId,

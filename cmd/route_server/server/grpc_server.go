@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -89,6 +90,7 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 	var bodyBuf []byte
 	var reqHeader http.Header
 	var reqPath string
+	var metadata *corev3.Metadata
 	var hasBody bool
 
 	for {
@@ -105,6 +107,11 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 		}
 		if err != nil {
 			return status.Errorf(codes.Unknown, "ext-proc: cannot receive stream request: %v", err)
+		}
+		// Every message may carry the request metadata; keep the latest one. It
+		// transports the GIE endpoint subset hint to the pipeline.
+		if reqMetadata := req.GetMetadataContext(); reqMetadata != nil {
+			metadata = reqMetadata
 		}
 		switch v := req.Request.(type) {
 		case *extProcPb.ProcessingRequest_RequestHeaders:
@@ -125,7 +132,7 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 			if v.RequestHeaders.EndOfStream {
 				// has no body, run scheduling immediately, then close the stream.
 				hasBody = false
-				h.runSchedule(srv, ctx, reqHeader, nil, reqPath, hasBody)
+				h.runSchedule(srv, ctx, reqHeader, metadata, nil, reqPath, hasBody)
 				return nil
 			}
 			hasBody = true
@@ -139,7 +146,7 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 			bodyBuf = append(bodyBuf, v.RequestBody.Body...)
 			if v.RequestBody.EndOfStream {
 				logger.Log().Infof("ext-proc: request body complete (%d bytes), running scheduling pipeline", len(bodyBuf))
-				h.runSchedule(srv, ctx, reqHeader, bodyBuf, reqPath, hasBody)
+				h.runSchedule(srv, ctx, reqHeader, metadata, bodyBuf, reqPath, hasBody)
 				return nil
 			}
 		}
@@ -147,14 +154,15 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 }
 
 func (h *ExtProcHandler) runSchedule(srv extProcPb.ExternalProcessor_ProcessServer,
-	ctx context.Context, header http.Header, body []byte, path string, hasBody bool) {
+	ctx context.Context, header http.Header, metadata *corev3.Metadata, body []byte, path string, hasBody bool) {
 	src := &pipeline.GrpcRequestSource{
-		Ctx:       ctx,
-		Hdr:       header,
-		BodyBytes: body,
-		Path:      path,
-		Stream:    srv,
-		HasBody:   hasBody,
+		Ctx:         ctx,
+		Hdr:         header,
+		BodyBytes:   body,
+		Path:        path,
+		Stream:      srv,
+		MetadataCtx: metadata,
+		HasBody:     hasBody,
 	}
 
 	h.infer.GrpcInfer(src)

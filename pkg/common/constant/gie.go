@@ -42,8 +42,9 @@ const (
 	// filter hint sent by the data plane to constrain candidate endpoints.
 	GieSubsetFilterNamespace = "envoy.lb.subset_hint"
 
-	// GieSubsetFilterKey is the metadata key Envoy uses to pass candidate
-	// endpoints; when set, the EPP may only pick among them.
+	// GieSubsetFilterKey is the metadata key through which the data plane passes
+	// candidate endpoints; when set, the EPP may only pick among them. It is a
+	// filter-metadata key only — the protocol defines no HTTP-header form for it.
 	GieSubsetFilterKey = "x-gateway-destination-endpoint-subset"
 
 	// GieFlowFairnessIDKey is the header key for the flow-control fairness ID.

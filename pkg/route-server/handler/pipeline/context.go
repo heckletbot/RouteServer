@@ -17,6 +17,7 @@
 package pipeline
 
 import (
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -150,18 +151,37 @@ func (ctx *PipelineContext) RequestId() string {
 	return reqCtx.ServingRequestId
 }
 
+// GinContext returns the gin context of an HTTP source, nil for other transports.
 func (rc *RequestContext) GinContext() *gin.Context {
 	if rc.MainReqSource == nil {
 		return nil
 	}
-	return rc.MainReqSource.GinContext()
+	if src, ok := rc.MainReqSource.(GinContextSource); ok {
+		return src.GinContext()
+	}
+	return nil
 }
 
+// GrpcStream returns the ext-proc stream of an EPP source, nil for other transports.
 func (rc *RequestContext) GrpcStream() extProcPb.ExternalProcessor_ProcessServer {
 	if rc.MainReqSource == nil {
 		return nil
 	}
-	return rc.MainReqSource.GrpcStream()
+	if src, ok := rc.MainReqSource.(ExtProcSource); ok {
+		return src.GrpcStream()
+	}
+	return nil
+}
+
+// Metadata returns the ext-proc metadata_context of an EPP source, nil otherwise.
+func (rc *RequestContext) Metadata() *corev3.Metadata {
+	if rc.MainReqSource == nil {
+		return nil
+	}
+	if src, ok := rc.MainReqSource.(ExtProcSource); ok {
+		return src.Metadata()
+	}
+	return nil
 }
 
 func (ctx *PipelineContext) RequestPath() string {
@@ -304,6 +324,11 @@ func (ctx *PipelineContext) GinContext() *gin.Context {
 
 func (ctx *PipelineContext) GrpcStream() extProcPb.ExternalProcessor_ProcessServer {
 	return ctx.RequestContext.GrpcStream()
+}
+
+// Metadata is the request's ext-proc metadata_context, see RequestContext.Metadata.
+func (ctx *PipelineContext) Metadata() *corev3.Metadata {
+	return ctx.RequestContext.Metadata()
 }
 
 // IsChat reports whether the request targets the OpenAI chat completions endpoint.

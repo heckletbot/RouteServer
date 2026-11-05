@@ -325,7 +325,8 @@ func (a *APCScheduler) reduceLoad(requestId string) {
 }
 
 // DispatchRequest Dispatches request
-func (a *APCScheduler) DispatchRequest(request utils.GenerateRequest, params map[string]string, insBlackMap map[string]interface{}) (string, bool, error) {
+func (a *APCScheduler) DispatchRequest(request utils.GenerateRequest, params map[string]string,
+	insBlackMap, insAllowMap map[string]interface{}) (string, bool, error) {
 	if !a.running.Load() {
 		return "", false, fmt.Errorf("APC scheduler is not running")
 	}
@@ -351,6 +352,15 @@ func (a *APCScheduler) DispatchRequest(request utils.GenerateRequest, params map
 	currentAvailableInstanceLoads := make(map[string]apc.InstanceLoad)
 	for key, value := range a.availableInstanceLoads {
 		currentAvailableInstanceLoads[key] = value
+	}
+
+	// An allow map (e.g. a gateway endpoint-subset hint) also narrows the pool:
+	// drop everything the request is not allowed to use before matching, so the
+	// "select from all available instances" fallback below cannot escape it.
+	for id := range currentAvailableInstanceLoads {
+		if scheduler.SkipCandidate(id, insBlackMap, insAllowMap) {
+			delete(currentAvailableInstanceLoads, id)
+		}
 	}
 
 	if len(currentAvailableInstanceLoads) == 0 {

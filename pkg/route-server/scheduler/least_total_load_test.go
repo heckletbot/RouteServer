@@ -447,7 +447,7 @@ func TestLeastTotalLoad_ClearLoadAndDispatch(t *testing.T) {
 		reqId:     reqId,
 		promptLen: 1024,
 	}
-	res, _, err := ltl.DispatchRequest(req, nil, nil)
+	res, _, err := ltl.DispatchRequest(req, nil, nil, nil)
 	if err != nil {
 		t.Errorf("dispatch failed %v", err)
 	}
@@ -696,7 +696,7 @@ func TestLeastTotalLoad_ConcurrentReq(t *testing.T) {
 
 func ConcurrentReqWorker(wg *sync.WaitGroup, ltl *LeastTotalLoad, req *TestLeastTotalLoadReq) {
 	defer wg.Done() // Mark current goroutine as done
-	ltl.DispatchRequest(req, nil, nil)
+	ltl.DispatchRequest(req, nil, nil, nil)
 	event := &utils.RequestEventMsg{
 		Request:        utils.WrapRequest(req, false),
 		TargetInstance: "",
@@ -764,7 +764,7 @@ func DispatchAndCheck(ltl *LeastTotalLoad, req *TestLeastTotalLoadReq, expectTar
 	expectRes :=
 		expectTargetNode
 
-	res, _, err := ltl.DispatchRequest(req, nil, nil)
+	res, _, err := ltl.DispatchRequest(req, nil, nil, nil)
 	if err != nil {
 		t.Errorf("dispatch failed %v", err)
 	}

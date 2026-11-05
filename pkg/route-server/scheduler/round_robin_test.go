@@ -57,7 +57,7 @@ func TestRoundRobin_SingleNode(t *testing.T) {
 
 	for i := 0; i < 10; i++ {
 		expectRetNum := uint32(random.Intn(5)) + 1
-		res, _, err := r.DispatchRequest(nil, nil, nil)
+		res, _, err := r.DispatchRequest(nil, nil, nil, nil)
 		if err != nil {
 			t.Errorf("dispatch failed %v", err)
 		}
@@ -120,7 +120,7 @@ func TestRoundRobin_MultipleNode(t *testing.T) {
 	}
 
 	for i := 0; i < 10; i++ {
-		res, _, err := r.DispatchRequest(nil, nil, nil)
+		res, _, err := r.DispatchRequest(nil, nil, nil, nil)
 		if err != nil {
 			t.Errorf("dispatch failed %v", err)
 		}
@@ -183,7 +183,7 @@ func TestRoundRobin_MultipleNodeAtOnce(t *testing.T) {
 	}
 
 	for i := 0; i < len(expectRes); i++ {
-		res, _, err := r.DispatchRequest(nil, nil, nil)
+		res, _, err := r.DispatchRequest(nil, nil, nil, nil)
 		if err != nil {
 			t.Errorf("dispatch failed %v", err)
 		}
@@ -223,7 +223,7 @@ func TestRoundRobin_UpdateAddNodes(t *testing.T) {
 		t.Errorf("update error %v", err)
 	}
 
-	res, _, err := r.DispatchRequest(nil, nil, nil)
+	res, _, err := r.DispatchRequest(nil, nil, nil, nil)
 	if err != nil {
 		t.Errorf("dispatch request error, %v", err)
 	}
@@ -275,7 +275,7 @@ func TestRoundRobin_UpdateAddNodes(t *testing.T) {
 	}
 
 	for i := 0; i < len(expectResAfterNodesChange); i++ {
-		res, _, err := r.DispatchRequest(nil, nil, nil)
+		res, _, err := r.DispatchRequest(nil, nil, nil, nil)
 		if err != nil {
 			t.Errorf("dispatch failed %v", err)
 		}
@@ -315,7 +315,7 @@ func TestRoundRobin_UpdateReduceNodes(t *testing.T) {
 		t.Errorf("update error %v", err)
 	}
 
-	res, _, err := r.DispatchRequest(nil, nil, nil)
+	res, _, err := r.DispatchRequest(nil, nil, nil, nil)
 	if err != nil {
 		t.Errorf("dispatch request failed, %v", err)
 	}
@@ -345,7 +345,7 @@ func TestRoundRobin_UpdateReduceNodes(t *testing.T) {
 		t.Errorf("instance number is invalid.")
 	}
 
-	res, _, err = r.DispatchRequest(nil, nil, nil)
+	res, _, err = r.DispatchRequest(nil, nil, nil, nil)
 	if err != nil {
 		t.Errorf("dispatch request failed, %v", err)
 	}

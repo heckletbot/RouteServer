@@ -37,3 +37,16 @@ func HasKeyDifference[K comparable, V1, V2 any](map1 map[K]V1, map2 map[K]V2) bo
 
 	return false
 }
+
+// SliceToMap builds a set-style map (nil values) keyed by items.
+// nil slice -> nil map ("no restriction"), empty -> empty map ("nothing allowed").
+func SliceToMap[T comparable](items []T) map[T]interface{} {
+	if items == nil {
+		return nil
+	}
+	result := make(map[T]interface{}, len(items))
+	for _, item := range items {
+		result[item] = nil
+	}
+	return result
+}

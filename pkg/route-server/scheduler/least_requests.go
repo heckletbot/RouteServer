@@ -221,7 +221,8 @@ func (lr *LeastRequests) sortInstances() []lrInstCompare {
 	return instCompares
 }
 
-func (lr *LeastRequests) DispatchRequest(request utils.GenerateRequest, params map[string]string, insBlackMap map[string]interface{}) (string, bool, error) {
+func (lr *LeastRequests) DispatchRequest(request utils.GenerateRequest, params map[string]string,
+	insBlackMap, insAllowMap map[string]interface{}) (string, bool, error) {
 	lr.mu.Lock()
 	defer lr.mu.Unlock()
 	nodesCount := int64(len(lr.instRequestCounts))
@@ -237,11 +238,9 @@ func (lr *LeastRequests) DispatchRequest(request utils.GenerateRequest, params m
 	skipped := false
 	selectedInst := ""
 	for i := 0; i < len(sortedInsts); i++ {
-		if insBlackMap != nil {
-			if _, exist := insBlackMap[sortedInsts[i].instId]; exist {
-				skipped = true
-				continue
-			}
+		if scheduler.SkipCandidate(sortedInsts[i].instId, insBlackMap, insAllowMap) {
+			skipped = true
+			continue
 		}
 		selectedInst = sortedInsts[i].instId
 		break

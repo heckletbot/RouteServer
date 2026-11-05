@@ -230,8 +230,22 @@ func ScheduleInstanceRequest(ctx *PipelineContext, instanceType string, stageNam
 		}
 	}()
 
+	// get gie endpoint subset to limit candidate instance
+	var allowMap map[string]interface{}
+	if endpoints, present := utils.SubsetEndpointsFromMetadata(ctx.Metadata()); present {
+		ids := make([]string, 0, len(endpoints))
+		if ctx.InferManager.InstanceMgr != nil {
+			ids = ctx.InferManager.InstanceMgr.GetInstanceIDsByEndpoints(instanceType, endpoints)
+			if len(ids) == 0 {
+				logger.Log().Warnf("endpoint subset hint matches no available [%s] instance, hint=%v",
+					instanceType, endpoints)
+			}
+		}
+		allowMap = utils.SliceToMap(ids)
+	}
+
 	scheduleRes, err := ctx.InferManager.SchedulerMgr.
-		DispatchRequest(ctx.ReqSource.Context(), subCtx, nil,
+		DispatchRequest(ctx.ReqSource.Context(), subCtx, nil, allowMap,
 			ctx.GetTracer().Tracer, ctx.BlackId(instanceType), scheduler.RemoteRequestInfo{IsLocal: true})
 
 	if scheduleRes != nil {
