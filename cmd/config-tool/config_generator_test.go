@@ -481,6 +481,34 @@ func Test_generateRequiredRoles(t *testing.T) {
 				return true
 			},
 		},
+		{
+			name:      "inferMode Hybrid-EPP",
+			inferMode: constant.HybridEPPMode,
+			args: args{
+				cfg: &config.Config{
+					InstanceManagerCfg: config.InstanceManagerCfg{},
+				},
+			},
+			want: true,
+			expectCfgFunc: func(cfg *config.Config) bool {
+				assert.Equal(t, []string{constant.Decode}, cfg.InstanceManagerCfg.RequiredRoles)
+				return true
+			},
+		},
+		{
+			name:      "inferMode PD-EPP",
+			inferMode: constant.PDEPPMode,
+			args: args{
+				cfg: &config.Config{
+					InstanceManagerCfg: config.InstanceManagerCfg{},
+				},
+			},
+			want: true,
+			expectCfgFunc: func(cfg *config.Config) bool {
+				assert.Equal(t, []string{constant.Prefill, constant.Decode}, cfg.InstanceManagerCfg.RequiredRoles)
+				return true
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

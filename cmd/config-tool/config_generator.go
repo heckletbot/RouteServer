@@ -522,8 +522,10 @@ func generateRequiredRoles(cfg *config.Config) bool {
 		requiredRoles = []string{constant.Prefill, constant.Decode, constant.MOE}
 	} else if InferMode == constant.EPDMode || InferMode == constant.EPDStreamMode {
 		requiredRoles = []string{constant.Encode, constant.Prefill, constant.Decode}
-	} else if InferMode == constant.HybridMode {
+	} else if InferMode == constant.HybridMode || InferMode == constant.HybridEPPMode {
 		requiredRoles = []string{constant.Decode}
+	} else if InferMode == constant.PDEPPMode {
+		requiredRoles = []string{constant.Prefill, constant.Decode}
 	}
 	cfg.InstanceManagerCfg.RequiredRoles = requiredRoles
 	return true

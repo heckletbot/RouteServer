@@ -164,9 +164,10 @@ func RunServerLoop(cfg *commoncfg.Config, managers *Managers) error {
 	defer grpcCancel()
 	if cfg.ServerConfig.GrpcServer != nil && cfg.ServerConfig.GrpcServer.Enabled {
 		grpcAddr := fmt.Sprintf("%s:%d", cfg.ServerConfig.Addr, cfg.ServerConfig.GrpcServer.Port)
-		eppInfer, ok := handlers[constant.PDEPPMode].(*pipeline.PipelineInfer)
+		eppInfer, ok := handlers[cfg.ServerConfig.InferMode].(*pipeline.PipelineInfer)
 		if !ok || eppInfer == nil {
-			return fmt.Errorf("PD-EPP pipeline handler not found, cannot start gRPC ext-proc server")
+			return fmt.Errorf("pipeline handler for infer mode [%s] not found, cannot start gRPC ext-proc server",
+				cfg.ServerConfig.InferMode)
 		}
 		eppHandler := NewExtProcHandler(eppInfer, &cfg.ServerConfig)
 		if err := startGrpcExtProcServer(grpcCtx, grpcAddr, eppHandler); err != nil {

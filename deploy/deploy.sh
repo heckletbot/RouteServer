@@ -320,8 +320,8 @@ while [[ $# -gt 0 ]]; do
       if [ -n "$2" ] && [[ "$2" != --* ]]; then
           INFER_MODE="$2"
           shift 2
-          if [[ "$INFER_MODE" != "PD" && "$INFER_MODE" != "EPD" && "$INFER_MODE" != "PD-AM" && "$INFER_MODE" != "Hybrid" && "$INFER_MODE" != "Layerwise-CDCP" && "$INFER_MODE" != "Layerwise-CPCD" && "$INFER_MODE" != "VA-PD" ]]; then
-              echo "Error: --infer-mode must be one of: PD, PD-AM, EPD, Hybrid, Layerwise-CDCP, Layerwise-CPCD, VA-PD, got '$INFER_MODE'"
+          if [[ "$INFER_MODE" != "PD" && "$INFER_MODE" != "EPD" && "$INFER_MODE" != "PD-AM" && "$INFER_MODE" != "Hybrid" && "$INFER_MODE" != "Layerwise-CDCP" && "$INFER_MODE" != "Layerwise-CPCD" && "$INFER_MODE" != "VA-PD" && "$INFER_MODE" != "PD-EPP" && "$INFER_MODE" != "Hybrid-EPP" ]]; then
+              echo "Error: --infer-mode must be one of: PD, PD-AM, EPD, Hybrid, Layerwise-CDCP, Layerwise-CPCD, VA-PD, PD-EPP, Hybrid-EPP, got '$INFER_MODE'"
               exit 1
           fi
       else
