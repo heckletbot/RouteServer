@@ -59,6 +59,18 @@ func (p *ProbeHandler) LivenessCheck(ctx *gin.Context) {
 	ctx.String(http.StatusOK, "ok")
 }
 
+// Ready reports whether this replica may receive inference traffic: it must be the
+// leader and have enough instances of every required role. Both the HTTP probes and
+// the gRPC health service answer from this single decision, so the two cannot drift.
+func (p *ProbeHandler) Ready() instances.ReadinessStatus {
+	status := p.InstanceManager.GetReadinessStatus(p.ProbeCfg.Readiness)
+	if status.Ready && !p.ClusterService.IsLeader() {
+		status.Ready = false
+		status.Message = "not the leader: " + status.Message
+	}
+	return status
+}
+
 // Only check if self is Leader
 func (p *ProbeHandler) LeaderReadinessCheck(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, gin.H{

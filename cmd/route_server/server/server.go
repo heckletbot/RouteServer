@@ -170,7 +170,7 @@ func RunServerLoop(cfg *commoncfg.Config, managers *Managers) error {
 				cfg.ServerConfig.InferMode)
 		}
 		eppHandler := NewExtProcHandler(eppInfer, &cfg.ServerConfig)
-		if err := startGrpcExtProcServer(grpcCtx, grpcAddr, eppHandler); err != nil {
+		if err := startGrpcExtProcServer(grpcCtx, grpcAddr, eppHandler, probeHandler); err != nil {
 			return fmt.Errorf("failed to start gRPC ext-proc server: %v", err)
 		}
 	}

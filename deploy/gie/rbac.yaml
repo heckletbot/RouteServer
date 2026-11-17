@@ -1,0 +1,52 @@
+# Reference RBAC manifest for the GIE (ext-proc) deployment mode.
+#
+# This is a template, not something the binaries apply: replace <namespace> and
+# hand it to your own delivery pipeline. It is kept next to deploy/pipelines/gie
+# because it only applies to EPP mode.
+#
+# Scope:
+#   * instance discovery (instance-manager.k8s-source.enabled: true) watches one
+#     InferencePool and its Pods, so it needs get/list/watch on both.
+#   * No ConfigMap or Lease rule: EPP mode cannot use the configmap cluster
+#     backend (ConfigMapClusterService.ApplyInstanceChanges returns
+#     ErrPeerManagementNotSupported), so it runs with an etcd backend, which does
+#     its own leader election without Kubernetes Lease objects.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: route-server
+  namespace: <namespace>
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: route-server-discovery-role
+  namespace: <namespace>
+rules:
+  # InferencePool: the discovery resolves the CRD version at startup (GA first,
+  # then the legacy API group), so both are granted. Reading the pool Spec is what
+  # defines the endpoint selector.
+  - apiGroups: ["inference.networking.k8s.io"]
+    resources: ["inferencepools"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["inference.networking.x-k8s.io"]
+    resources: ["inferencepools"]
+    verbs: ["get", "list", "watch"]
+  # Pods: the discovery keeps a Pod informer so the endpoint set follows the
+  # InferencePool selector without a restart.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: route-server-discovery-binding
+  namespace: <namespace>
+subjects:
+  - kind: ServiceAccount
+    name: route-server
+roleRef:
+  kind: Role
+  name: route-server-discovery-role
+  apiGroup: rbac.authorization.k8s.io

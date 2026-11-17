@@ -27,19 +27,22 @@ import (
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/health"
 	healthgrpc "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
 	commoncfg "route-server/pkg/common/config"
+	"route-server/pkg/common/constant"
 	"route-server/pkg/common/logger"
 	"route-server/pkg/route-server/handler"
 	"route-server/pkg/route-server/handler/pipeline"
 	"route-server/pkg/route-server/middleware"
 )
 
-// startGrpcExtProcServer starts the Envoy ext-proc gRPC server
-func startGrpcExtProcServer(ctx context.Context, addr string, handler extProcPb.ExternalProcessorServer) error {
+// startGrpcExtProcServer starts the Envoy ext-proc gRPC server.
+// probe carries the same liveness/readiness decision the HTTP probes use; nil
+// falls back to reporting SERVING (used by tests that do not build a ProbeHandler).
+func startGrpcExtProcServer(ctx context.Context, addr string, handler extProcPb.ExternalProcessorServer,
+	probe *ProbeHandler) error {
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("grpc server listen on %s failed: %w", addr, err)
@@ -50,11 +53,11 @@ func startGrpcExtProcServer(ctx context.Context, addr string, handler extProcPb.
 	// Register the Envoy-required entry point: ext-proc v3 protocol
 	extProcPb.RegisterExternalProcessorServer(grpcServer, handler)
 
-	// Register gRPC health protocol service (for Kubernetes readiness/liveness probes)
-	healthSvc := health.NewServer()
-	healthgrpc.RegisterHealthServer(grpcServer, healthSvc)
-	healthSvc.SetServingStatus(extProcPb.ExternalProcessor_ServiceDesc.ServiceName,
-		healthgrpc.HealthCheckResponse_SERVING)
+	// Register the gRPC health protocol service. GIE requires three service names:
+	// liveness, readiness and the ext-proc service. The status is computed on every
+	// check, so it follows the same decision as the HTTP probes instead of a
+	// snapshot taken at startup.
+	healthgrpc.RegisterHealthServer(grpcServer, &extProcHealthServer{probe: probe})
 
 	logger.Log().Infof("Starting gRPC ext-proc server on %s", addr)
 
@@ -71,6 +74,44 @@ func startGrpcExtProcServer(ctx context.Context, addr string, handler extProcPb.
 	}()
 
 	return nil
+}
+
+// extProcHealthServer answers the gRPC health protocol for the EPP service names.
+// It recomputes the status on every call so a replica that lost the leadership or
+// has too few instances stops reporting SERVING.
+type extProcHealthServer struct {
+	healthgrpc.UnimplementedHealthServer
+	probe *ProbeHandler
+}
+
+func (h *extProcHealthServer) Check(_ context.Context,
+	req *healthgrpc.HealthCheckRequest) (*healthgrpc.HealthCheckResponse, error) {
+	switch req.GetService() {
+	case "", constant.GrpcLivenessServiceName:
+		// Liveness only means the process answers: reaching this handler proves it.
+		return h.serving(healthgrpc.HealthCheckResponse_SERVING), nil
+	case constant.GrpcReadinessServiceName, extProcPb.ExternalProcessor_ServiceDesc.ServiceName:
+		return h.serving(h.readiness()), nil
+	default:
+		return nil, status.Errorf(codes.NotFound, "unknown service %q", req.GetService())
+	}
+}
+
+func (h *extProcHealthServer) readiness() healthgrpc.HealthCheckResponse_ServingStatus {
+	if h.probe == nil {
+		return healthgrpc.HealthCheckResponse_SERVING
+	}
+	status := h.probe.Ready()
+	if !status.Ready {
+		logger.Log().Debugf("grpc readiness: NOT_SERVING (%s)", status.Message)
+		return healthgrpc.HealthCheckResponse_NOT_SERVING
+	}
+	return healthgrpc.HealthCheckResponse_SERVING
+}
+
+func (h *extProcHealthServer) serving(
+	status healthgrpc.HealthCheckResponse_ServingStatus) *healthgrpc.HealthCheckResponse {
+	return &healthgrpc.HealthCheckResponse{Status: status}
 }
 
 // ExtProcHandler implements extProcPb.ExternalProcessorServer
@@ -137,11 +178,13 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 			}
 			hasBody = true
 		case *extProcPb.ProcessingRequest_RequestBody:
-			//  rate limiting : if the path is over the configured size, reject with an ImmediateResponse(429).
-			maxBodyBytes := h.cfg.MaxRequestBodySizeMB * 1024 * 1024
-			if len(bodyBuf)+len(v.RequestBody.Body) > int(maxBodyBytes) {
-				logger.Log().Errorf("ext-proc: request body size limit exceeded (%d bytes)", len(bodyBuf)+len(v.RequestBody.Body))
-				return status.Errorf(codes.ResourceExhausted, "request body size limit of %d bytes exceeded", maxBodyBytes)
+			// Same rule as the HTTP path: a non-positive limit means unlimited.
+			if maxBodyMB := h.cfg.MaxRequestBodySizeMB; maxBodyMB > 0 {
+				maxBodyBytes := maxBodyMB * 1024 * 1024
+				if len(bodyBuf)+len(v.RequestBody.Body) > int(maxBodyBytes) {
+					logger.Log().Errorf("ext-proc: request body size limit exceeded (%d bytes)", len(bodyBuf)+len(v.RequestBody.Body))
+					return status.Errorf(codes.ResourceExhausted, "request body size limit of %d bytes exceeded", maxBodyBytes)
+				}
 			}
 			bodyBuf = append(bodyBuf, v.RequestBody.Body...)
 			if v.RequestBody.EndOfStream {

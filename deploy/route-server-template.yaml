@@ -84,6 +84,18 @@ instance-manager:
     - prefill
     - decode
   instance-client-type: vllm
+  # GIE instance discovery: watch an InferencePool and its Pods instead of relying
+  # on the configmap topology. Needs an etcd cluster backend (the configmap backend
+  # cannot persist discovered instances) and the RBAC in deploy/gie/rbac.yaml.
+  k8s-source:
+    enabled: false
+    pool-name: <inference-pool-name>
+    pool-namespace: <namespace>
+    # Pod label carrying the RS role; the GIE InferencePool spec has no role field.
+    role-label-key: route-server.io/role
+    role-default: decode
+    resync-period-ms: 30000
+    debounce-ms: 100
   health-check-config:
     event-threshold-interval-ms: 1000
     probe-infer-request-timeout-ms: 10000

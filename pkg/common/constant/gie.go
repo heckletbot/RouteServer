@@ -60,4 +60,12 @@ const (
 	// HTTP2StatusPseudoHeader is the HTTP/2 pseudo-header carrying the response
 	// status code in an ext-proc response-headers event.
 	HTTP2StatusPseudoHeader = ":status"
+
+	// GrpcLivenessServiceName is the gRPC health service name the gateway probes
+	// to tell whether the EPP process is alive.
+	GrpcLivenessServiceName = "liveness"
+
+	// GrpcReadinessServiceName is the gRPC health service name the gateway probes
+	// to tell whether the EPP may receive inference requests.
+	GrpcReadinessServiceName = "readiness"
 )
