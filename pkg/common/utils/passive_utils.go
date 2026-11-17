@@ -17,6 +17,7 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -35,6 +36,9 @@ const (
 	// KVTransferErrType : In Ascend-vllm - kv transfer err is reported with error type pdlinkdownerror in error body
 	KVTransferErrType  = "pdlinkdownerror"
 	OminiKVTransferErr = "abort for kv loading failure"
+
+	// sseDataPrefix starts the payload of one server-sent event.
+	sseDataPrefix = "data:"
 )
 
 var HangMessageKeywords = []string{
@@ -157,6 +161,14 @@ func DetailsFromNonStreamResponse(statusCode int, body []byte, isMessages bool) 
 		IsKVTransferErr: false,
 		ErrorMessage:    string(body),
 	}, constant.UnKnownReason
+}
+
+// TrimSSEFrame drop "data:" prefix and the surrounding blank, return a copy of the payload of one SSE frame
+func TrimSSEFrame(frame []byte) []byte {
+	payload := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(frame), []byte(sseDataPrefix)))
+	trimmed := make([]byte, len(payload))
+	copy(trimmed, payload)
+	return trimmed
 }
 
 func TryParseErrFromStreamResponse(body []byte) (*InstanceFailureDetails, string) {

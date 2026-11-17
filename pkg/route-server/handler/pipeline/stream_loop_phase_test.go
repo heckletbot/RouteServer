@@ -19,6 +19,7 @@ package pipeline
 import (
 	"context"
 	"io"
+	"net/http"
 	"strconv"
 	"sync"
 	"testing"
@@ -33,6 +34,7 @@ import (
 	"route-server/pkg/common/constant"
 	"route-server/pkg/common/health"
 	"route-server/pkg/common/utils"
+	"route-server/pkg/route-server/handler"
 	"route-server/pkg/route-server/handler/request"
 	"route-server/pkg/route-server/instances"
 	"route-server/pkg/route-server/scheduler"
@@ -108,7 +110,7 @@ func responseHeadersEvent(status int) *extProcPb.ProcessingRequest {
 			ResponseHeaders: &extProcPb.HttpHeaders{
 				Headers: &corev3.HeaderMap{
 					Headers: []*corev3.HeaderValue{
-						{Key: ":status", RawValue: []byte(strconv.Itoa(status))},
+						{Key: constant.HTTP2StatusPseudoHeader, RawValue: []byte(strconv.Itoa(status))},
 					},
 				},
 			},
@@ -289,38 +291,24 @@ func TestStreamLoopPhase_AcksAllEventTypes(t *testing.T) {
 	events := []*extProcPb.ProcessingRequest{
 		responseHeadersEvent(200),
 		responseBodyEvent([]byte("chunk"), false),
-		responseBodyEvent(nil, true),
 		responseTrailersEvent(),
+		// Request-side events that arrive after scheduling (streamed bodies).
+		{Request: &extProcPb.ProcessingRequest_RequestHeaders{RequestHeaders: &extProcPb.HttpHeaders{}}},
+		{Request: &extProcPb.ProcessingRequest_RequestBody{RequestBody: &extProcPb.HttpBody{Body: []byte("x"), EndOfStream: true}}},
+		{Request: &extProcPb.ProcessingRequest_RequestTrailers{RequestTrailers: &extProcPb.HttpTrailers{}}},
 	}
 	pipelineCtx, stream, schedulerMgr, _ := newStreamLoopTestContext(t, events, "decode-ins")
 
 	require.Nil(t, NewStreamLoopPhase().ExecutePhase(pipelineCtx))
 
-	require.Len(t, stream.sent, 4)
+	require.Len(t, stream.sent, len(events))
 	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseHeaders{}, stream.sent[0].Response)
 	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseBody{}, stream.sent[1].Response)
-	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseBody{}, stream.sent[2].Response)
-	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseTrailers{}, stream.sent[3].Response)
+	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseTrailers{}, stream.sent[2].Response)
+	assert.IsType(t, &extProcPb.ProcessingResponse_RequestHeaders{}, stream.sent[3].Response)
+	assert.IsType(t, &extProcPb.ProcessingResponse_RequestBody{}, stream.sent[4].Response)
+	assert.IsType(t, &extProcPb.ProcessingResponse_RequestTrailers{}, stream.sent[5].Response)
 	assert.Empty(t, schedulerMgr.snapshot())
-}
-
-// TestStreamLoopPhase_AcksLateRequestSideEvents pins that request-side events
-// arriving after scheduling (streamed bodies) are acked instead of stalling the
-// data plane.
-func TestStreamLoopPhase_AcksLateRequestSideEvents(t *testing.T) {
-	events := []*extProcPb.ProcessingRequest{
-		{Request: &extProcPb.ProcessingRequest_RequestHeaders{RequestHeaders: &extProcPb.HttpHeaders{}}},
-		{Request: &extProcPb.ProcessingRequest_RequestBody{RequestBody: &extProcPb.HttpBody{Body: []byte("x"), EndOfStream: true}}},
-		{Request: &extProcPb.ProcessingRequest_RequestTrailers{RequestTrailers: &extProcPb.HttpTrailers{}}},
-	}
-	pipelineCtx, stream, _, _ := newStreamLoopTestContext(t, events, "decode-ins")
-
-	require.Nil(t, NewStreamLoopPhase().ExecutePhase(pipelineCtx))
-
-	require.Len(t, stream.sent, 3)
-	assert.IsType(t, &extProcPb.ProcessingResponse_RequestHeaders{}, stream.sent[0].Response)
-	assert.IsType(t, &extProcPb.ProcessingResponse_RequestBody{}, stream.sent[1].Response)
-	assert.IsType(t, &extProcPb.ProcessingResponse_RequestTrailers{}, stream.sent[2].Response)
 }
 
 // TestStreamLoopPhase_BlamesServedDecodeInstance pins event-driven attribution:
@@ -374,37 +362,43 @@ func TestStreamLoopPhase_FallsBackToScheduledWhenServedUnknown(t *testing.T) {
 	}
 }
 
-// TestFailureDetails covers the body parsing used for the failure report.
-func TestFailureDetails(t *testing.T) {
-	jsonDetails := failureDetails(500, []byte(`{"error":{"code":500,"message":"link down"}}`), false)
-	assert.Equal(t, 500, jsonDetails.StatusCode)
-	assert.Equal(t, "link down", jsonDetails.ErrorMessage)
+// TestStreamLoopPhase_ReportsTokenEvents pins the per-chunk timing triggers copied
+// from the HTTP writer. The token events themselves are not observable from this
+// package (the collector's consumer goroutine drains them), so only the timing is
+// asserted here.
+func TestStreamLoopPhase_ReportsTokenEvents(t *testing.T) {
+	events := []*extProcPb.ProcessingRequest{responseHeadersEvent(http.StatusOK)}
+	for i := 0; i < 11; i++ {
+		events = append(events, responseBodyEvent([]byte("data: {}\n\n"), false))
+	}
+	events = append(events, responseBodyEvent(nil, true))
 
-	plainDetails := failureDetails(503, []byte("upstream connect error"), false)
-	assert.Equal(t, 503, plainDetails.StatusCode)
-	assert.Equal(t, constant.UnKnownReason, plainDetails.ErrorMessage)
+	pipelineCtx, _, _, _ := newStreamLoopTestContext(t, events, "decode-ins")
+	perfMetrics := &handler.PerfMetrics{}
+	pipelineCtx.RequestContext.PerfMetrics = perfMetrics
 
-	emptyDetails := failureDetails(502, nil, false)
-	assert.Equal(t, 502, emptyDetails.StatusCode)
-	assert.Equal(t, constant.UnKnownReason, emptyDetails.ErrorMessage)
+	require.Nil(t, NewStreamLoopPhase().ExecutePhase(pipelineCtx))
+
+	assert.False(t, perfMetrics.FirstToken.IsZero(), "first token time must be set")
+	assert.False(t, perfMetrics.SecondDTokenTime.IsZero(), "second token time must be set")
+	assert.False(t, perfMetrics.FirstDTokenTime.After(perfMetrics.SecondDTokenTime),
+		"first token must not be later than the second")
 }
 
-// TestIsJSON pins the predicate guarding the error-body parse.
-func TestIsJSON(t *testing.T) {
-	cases := []struct {
-		name string
-		body []byte
-		want bool
-	}{
-		{"object", []byte(`{"error":"boom"}`), true},
-		{"object with leading space", []byte("  \n{\"error\":\"boom\"}"), true},
-		{"plain text", []byte("upstream connect error"), false},
-		{"sse frame", []byte("data: {\"error\":\"boom\"}\n\n"), false},
-		{"array", []byte("[1,2]"), false},
-		{"nil", nil, false},
-		{"blank", []byte("   "), false},
+// TestStreamLoopPhase_ReportsKVTransferError pins the end-to-end path: a 500
+// followed by a streamed error frame reaches the failure chain with the flag set.
+func TestStreamLoopPhase_ReportsKVTransferError(t *testing.T) {
+	events := []*extProcPb.ProcessingRequest{
+		responseHeadersEvent(500),
+		responseBodyEvent([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"), false),
+		responseBodyEvent([]byte("data: {\"error\":{\"message\":\"KV cache load failed for one or more remote blocks.\",\"type\":\"InternalServerError\",\"code\":500}}\n\n"), true),
 	}
-	for _, tc := range cases {
-		assert.Equal(t, tc.want, isJSON(tc.body), tc.name)
-	}
+	pipelineCtx, _, schedulerMgr, _ := newStreamLoopTestContext(t, events, "decode-ins")
+
+	require.Nil(t, NewStreamLoopPhase().ExecutePhase(pipelineCtx))
+
+	failures := schedulerMgr.snapshot()
+	require.Len(t, failures, 1)
+	assert.True(t, failures[0].details.IsKVTransferErr)
+	assert.Contains(t, failures[0].details.ErrorMessage, "KV cache load failed")
 }

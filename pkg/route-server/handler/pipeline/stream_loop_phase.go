@@ -17,10 +17,10 @@
 package pipeline
 
 import (
-	"bytes"
-	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc/codes"
@@ -37,10 +37,6 @@ import (
 
 // StreamLoopPhaseName is the registered type name for the EPP stream-loop phase.
 const StreamLoopPhaseName = "StreamLoop"
-
-// maxBodyWindow caps the response body kept for error parsing; the rest is
-// dropped, so errors that only show up at the end of a long stream are missed.
-const maxBodyWindow = 64 * 1024
 
 // StreamLoopPhase owns the ext-proc stream after EPPReportPhase answered the
 // request side: it acks every response-side event and reports the outcome at the
@@ -74,19 +70,24 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 
 	// The gateway sends the request to the decode endpoint (see deploy/pipelines/
 	// gie/*.yaml), so this response stream belongs to that role.
-	subReq := p.subRequest(ctx)
-	if subReq != nil && ctx.InferManager != nil && ctx.InferManager.WorkerEventCollector != nil {
+	servingReq := p.servingRequest(ctx)
+	if servingReq != nil && ctx.InferManager != nil && ctx.InferManager.WorkerEventCollector != nil {
 		// Start the hang-check clock; one completion event closes it in finish.
-		ctx.InferManager.WorkerEventCollector.OnRequestNew(subReq, ctx.RequestContext.InferMsg)
+		ctx.InferManager.WorkerEventCollector.OnRequestNew(servingReq, ctx.RequestContext.InferMsg)
 	}
 
 	// WriteToHeaderPhase has already sent the request-side responses
 	// Here we only handle response-side events.
 	var statusCode int
 	var servedEndpoint string
-	var bodyBuf []byte
+	body := handler.NewExtProcBodyProcessor()
 	var cancelErr error
-	defer func() { p.reportOutcome(ctx, subReq, statusCode, servedEndpoint, bodyBuf, cancelErr) }()
+	defer func() { p.reportOutcome(ctx, servingReq, statusCode, servedEndpoint, body, cancelErr) }()
+
+	// Token events and first/second token timing, mirroring the HTTP writer:
+	// there one read chunk == one response_body event here.
+	var chunks int
+	perfMetrics := ctx.GetPerfMetrics()
 
 	for {
 		// Check context cancellation
@@ -115,7 +116,11 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 		switch v := req.Request.(type) {
 
 		case *extProcPb.ProcessingRequest_ResponseHeaders:
-			statusCode = p.extractStatusCode(v)
+			for _, hv := range v.ResponseHeaders.GetHeaders().GetHeaders() {
+				if hv.GetKey() == constant.HTTP2StatusPseudoHeader {
+					statusCode, _ = strconv.Atoi(string(hv.GetRawValue()))
+				}
+			}
 			// Evidence that the request really reached an instance: the endpoint the
 			// data plane routed to. Absent for local replies and connect failures.
 			if endpoint, ok := utils.ServedEndpointFromMetadata(req.GetMetadataContext()); ok {
@@ -126,13 +131,31 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 			ack = handler.AckResponseHeaders()
 
 		case *extProcPb.ProcessingRequest_ResponseBody:
-			// Bounded window only: the tail of a long stream is dropped.
-			if room := maxBodyWindow - len(bodyBuf); room > 0 {
-				bodyBuf = append(bodyBuf, v.ResponseBody.Body[:min(len(v.ResponseBody.Body), room)]...)
+			body.AppendChunk(v.ResponseBody.Body)
+			chunks++
+			// Mirrors the HTTP writer's per-chunk triggers: first/second token
+			// timing and a token event every 5 chunks.
+			if perfMetrics != nil {
+				if chunks == 1 {
+					perfMetrics.FirstDTokenTime = time.Now()
+					perfMetrics.FirstToken = perfMetrics.FirstDTokenTime
+					if perfMetrics.PrefillFinish.IsZero() {
+						perfMetrics.PrefillFinish = perfMetrics.FirstToken
+					}
+				} else if chunks == 2 {
+					perfMetrics.SecondDTokenTime = time.Now()
+				}
+			}
+			if chunks%5 == 0 {
+				p.reportTokenEvent(ctx, servingReq, 5)
 			}
 			if v.ResponseBody.EndOfStream {
-				logger.Log().Debugf("stream_loop [%s]: response body end (kept=%d) for request [%s]",
-					p.PhaseName(), len(bodyBuf), ctx.RequestId())
+				// Flush the tail so the leader sees the full token count.
+				if remainder := chunks % 5; remainder != 0 {
+					p.reportTokenEvent(ctx, servingReq, remainder)
+				}
+				logger.Log().Debugf("stream_loop [%s]: response body end (total=%d, chunks=%d) for request [%s]",
+					p.PhaseName(), body.TotalBytes(), chunks, ctx.RequestId())
 			}
 			ack = handler.AckResponseBody()
 
@@ -163,24 +186,32 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 	}
 }
 
-// extractStatusCode extracts the HTTP status code from a ResponseHeaders event.
-func (p *StreamLoopPhase) extractStatusCode(v *extProcPb.ProcessingRequest_ResponseHeaders) int {
-	if v == nil || v.ResponseHeaders == nil || v.ResponseHeaders.Headers == nil {
-		return 0
-	}
-	for _, hv := range v.ResponseHeaders.Headers.Headers {
-		if hv.Key == ":status" {
-			var code int
-			fmt.Sscanf(string(hv.RawValue), "%d", &code)
-			return code
-		}
-	}
-	return 0
+// RelateInstanceType is not bound to a single instance role.
+func (p *StreamLoopPhase) RelateInstanceType() string {
+	return ""
 }
 
-// subRequest wraps the parsed request with the serving role, which is how the
+// reportTokenEvent reports output tokens to the leader, mirroring the HTTP writer's
+// OnLocalTokenEvent calls. One response_body event counts as one chunk, so the
+// count is an estimate in both paths.
+func (p *StreamLoopPhase) reportTokenEvent(ctx *PipelineContext, servingReq utils.GenerateRequest, count int) {
+	if count <= 0 || servingReq == nil || ctx.InferManager == nil || ctx.InferManager.WorkerEventCollector == nil {
+		return
+	}
+	inferMsg := ctx.RequestContext.InferMsg
+	if inferMsg == nil {
+		return
+	}
+	instance := inferMsg.GetInstance(servingReq.GetType())
+	if instance == "" {
+		return
+	}
+	ctx.InferManager.WorkerEventCollector.OnLocalTokenEvent(servingReq.GetRequestId(), instance, count)
+}
+
+// servingRequest wraps the parsed request with the serving role, which is how the
 // health module resolves the target instance (InferMsg.GetInstance(role)).
-func (p *StreamLoopPhase) subRequest(ctx *PipelineContext) utils.GenerateRequest {
+func (p *StreamLoopPhase) servingRequest(ctx *PipelineContext) utils.GenerateRequest {
 	inferMsg := ctx.RequestContext.InferMsg
 	if inferMsg == nil {
 		return nil
@@ -214,9 +245,9 @@ func (p *StreamLoopPhase) subRequest(ctx *PipelineContext) utils.GenerateRequest
 // cancelled request) goes through ReportInstanceFailure, anything else counts as
 // success. statusCode 0 means no response headers were observed (e.g. the data
 // plane skips response forwarding).
-func (p *StreamLoopPhase) reportOutcome(ctx *PipelineContext, subReq utils.GenerateRequest,
-	statusCode int, servedEndpoint string, body []byte, cancelErr error) {
-	if subReq == nil || ctx.InferManager == nil {
+func (p *StreamLoopPhase) reportOutcome(ctx *PipelineContext, servingReq utils.GenerateRequest,
+	statusCode int, servedEndpoint string, body *handler.ExtProcBodyProcessor, cancelErr error) {
+	if servingReq == nil || ctx.InferManager == nil {
 		return
 	}
 	collector := ctx.InferManager.WorkerEventCollector
@@ -228,28 +259,33 @@ func (p *StreamLoopPhase) reportOutcome(ctx *PipelineContext, subReq utils.Gener
 	// Client cancelled the request: not an instance failure, but the hang checker
 	// still needs the request to be closed.
 	if cancelErr != nil {
-		p.reportFailure(ctx, subReq, collector, inferMsg, utils.DetailsFromError(http.StatusOK, cancelErr))
+		p.reportFailure(ctx, servingReq, collector, inferMsg, utils.DetailsFromError(http.StatusOK, cancelErr))
 		return
 	}
 
+	// Token metrics are recorded for both outcomes, exactly like the HTTP path.
+	if usage := body.ParseAndRecordTokens(); usage != nil {
+		logger.Log().Debugf("stream_loop [%s]: request [%s] usage prompt=%d completion=%d",
+			p.PhaseName(), ctx.RequestId(), usage.PromptTokens, usage.CompletionTokens)
+	}
+
 	if statusCode < http.StatusInternalServerError {
-		collector.OnRequestSuccess(subReq, inferMsg)
+		collector.OnRequestSuccess(servingReq, inferMsg)
 		logger.Log().Debugf("stream_loop [%s]: request [%s] finished with status %d, success reported",
 			p.PhaseName(), ctx.RequestId(), statusCode)
 		return
 	}
 
-	details := failureDetails(statusCode, body, ctx.IsMessages())
-	target := p.attributedMsg(ctx, inferMsg, subReq.GetType(), servedEndpoint)
+	details := body.FailureDetails(statusCode, ctx.IsMessages())
+	target := p.attributedMsg(ctx, inferMsg, servingReq.GetType(), servedEndpoint)
 	logger.Log().Warnf("stream_loop [%s]: request [%s] got status %d from [%s] (%s, served=%q), reporting failure: %s",
-		p.PhaseName(), ctx.RequestId(), statusCode, target.GetInstance(subReq.GetType()),
-		subReq.GetType(), servedEndpoint, details.ErrorMessage)
-	p.reportFailure(ctx, subReq, collector, target, details)
+		p.PhaseName(), ctx.RequestId(), statusCode, target.GetInstance(servingReq.GetType()),
+		servingReq.GetType(), servedEndpoint, details.ErrorMessage)
+	p.reportFailure(ctx, servingReq, collector, target, details)
 }
 
 // attributedMsg points the failure at the instance the data plane really used.
 // Without that evidence the scheduled role is kept: the gateway only ever routes
-// this response stream to the decode instance.
 func (p *StreamLoopPhase) attributedMsg(ctx *PipelineContext, inferMsg *health.InferMsg,
 	role string, servedEndpoint string) *health.InferMsg {
 	if servedEndpoint == "" || ctx.InferManager.InstanceMgr == nil {
@@ -266,58 +302,29 @@ func (p *StreamLoopPhase) attributedMsg(ctx *PipelineContext, inferMsg *health.I
 		logger.Log().Infof("stream_loop [%s]: served instance [%s] differs from scheduled [%s], blaming the served one",
 			p.PhaseName(), ids[0], scheduled)
 	}
-	return inferMsgWithInstance(inferMsg, role, ids[0])
-}
 
-// inferMsgWithInstance clones the role -> instance mapping with one role replaced.
-func inferMsgWithInstance(src *health.InferMsg, role string, instance string) *health.InferMsg {
-	out := &health.InferMsg{
-		IsTesting: src.IsTesting,
+	attributed := &health.InferMsg{
+		IsTesting: inferMsg.IsTesting,
 		Instances: make(map[string]string, 3),
 		SkipFlags: make(map[string]string, 3),
 	}
 	for _, r := range []string{constant.Decode, constant.Prefill, constant.Encode} {
-		out.Instances[r] = src.GetInstance(r)
-		if reason, skipped := src.IsSkipped(r); skipped {
-			out.SkipFlags[r] = reason
+		attributed.Instances[r] = inferMsg.GetInstance(r)
+		if reason, skipped := inferMsg.IsSkipped(r); skipped {
+			attributed.SkipFlags[r] = reason
 		}
 	}
-	out.Instances[role] = instance
-	return out
+	attributed.Instances[role] = ids[0]
+	return attributed
 }
 
 // reportFailure reuses the regular failure chain (fallback health module +
 // event collector).
-func (p *StreamLoopPhase) reportFailure(ctx *PipelineContext, subReq utils.GenerateRequest,
+func (p *StreamLoopPhase) reportFailure(ctx *PipelineContext, servingReq utils.GenerateRequest,
 	collector *health.WorkerEventCollector, inferMsg *health.InferMsg, details *utils.InstanceFailureDetails) {
 	if ctx.InferManager.SchedulerMgr == nil {
-		collector.OnRequestFail(subReq, inferMsg, details)
+		collector.OnRequestFail(servingReq, inferMsg, details)
 		return
 	}
-	handler.ReportInstanceFailure(details, inferMsg, subReq, collector, ctx.InferManager.SchedulerMgr)
-}
-
-// failureDetails parses a JSON error body (non-stream case); SSE bodies would
-// need frame parsing, which is not done yet.
-func failureDetails(statusCode int, body []byte, isMessages bool) *utils.InstanceFailureDetails {
-	if isJSON(body) {
-		if details, _ := utils.DetailsFromNonStreamResponse(statusCode, body, isMessages); details != nil {
-			return details
-		}
-	}
-	return &utils.InstanceFailureDetails{
-		StatusCode:   statusCode,
-		ErrorMessage: constant.UnKnownReason,
-	}
-}
-
-// isJSON reports whether body looks like a JSON object.
-func isJSON(body []byte) bool {
-	trimmed := bytes.TrimSpace(body)
-	return len(trimmed) > 0 && trimmed[0] == '{'
-}
-
-// RelateInstanceType is not bound to a single instance role.
-func (p *StreamLoopPhase) RelateInstanceType() string {
-	return ""
+	handler.ReportInstanceFailure(details, inferMsg, servingReq, collector, ctx.InferManager.SchedulerMgr)
 }

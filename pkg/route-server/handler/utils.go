@@ -919,7 +919,7 @@ func (ew *EventTrackingWriter) Write(p []byte) (n int, err error) {
 }
 
 func (ew *EventTrackingWriter) isStreamError(event []byte) bool {
-	content := string(ew.extractContent(event))
+	content := string(utils.TrimSSEFrame(event))
 	return strings.Contains(content, "\"error\"") && strings.Contains(content, "\"code\"") && strings.Contains(content, "\"type\"")
 }
 
@@ -962,7 +962,7 @@ func (ew *EventTrackingWriter) ParseAndRecordTokens() *openai.Usage {
 		return nil
 	}
 	//lastThreeLine[0] for choice, lastThreeLine[1] for usage, lastThreeLine[2] for done in stream mode
-	buf := ew.extractContent(ew.lastEvents[len(ew.lastEvents)-2])
+	buf := utils.TrimSSEFrame(ew.lastEvents[len(ew.lastEvents)-2])
 	body, err := ParseResponseBody(buf)
 	if err != nil {
 		return nil
@@ -976,24 +976,17 @@ func (ew *EventTrackingWriter) ParseAndRecordTokens() *openai.Usage {
 	return body.Usage
 }
 
-func (ew *EventTrackingWriter) extractContent(eventLine []byte) []byte {
-	str := string(eventLine)
-	str = strings.TrimPrefix(str, "data:")
-	str = strings.TrimSuffix(str, "\n\n")
-	return []byte(str)
-}
-
 func (ew *EventTrackingWriter) ParseFinishReason() string {
 	if len(ew.lastEvents) < 3 {
 		return constant.UnKnownReason
 	}
 	// Try lastEvents[0] first
-	body, err := ParseResponseBody(ew.extractContent(ew.lastEvents[0]))
+	body, err := ParseResponseBody(utils.TrimSSEFrame(ew.lastEvents[0]))
 	if err == nil && len(body.Choices) > 0 {
 		return body.Choices[0].FinishReason
 	}
 	// Fallback to lastEvents[len-2]
-	body, err = ParseResponseBody(ew.extractContent(ew.lastEvents[len(ew.lastEvents)-2]))
+	body, err = ParseResponseBody(utils.TrimSSEFrame(ew.lastEvents[len(ew.lastEvents)-2]))
 	if err == nil && len(body.Choices) > 0 {
 		return body.Choices[0].FinishReason
 	}
@@ -1008,9 +1001,9 @@ func (ew *EventTrackingWriter) ParseAndRecordError() (*utils.InstanceFailureDeta
 	if len(ew.lastEvents) < 2 {
 		return nil, constant.UnKnownReason, hasDoneWritten
 	}
-	details, finishReason := utils.TryParseErrFromStreamResponse(ew.extractContent(ew.lastEvents[len(ew.lastEvents)-2]))
+	details, finishReason := utils.TryParseErrFromStreamResponse(utils.TrimSSEFrame(ew.lastEvents[len(ew.lastEvents)-2]))
 	if details == nil && len(ew.lastEvents) >= 3 {
-		details, finishReason = utils.TryParseErrFromStreamResponse(ew.extractContent(ew.lastEvents[len(ew.lastEvents)-3]))
+		details, finishReason = utils.TryParseErrFromStreamResponse(utils.TrimSSEFrame(ew.lastEvents[len(ew.lastEvents)-3]))
 	}
 	return details, finishReason, hasDoneWritten
 }

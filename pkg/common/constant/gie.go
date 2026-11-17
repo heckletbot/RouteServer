@@ -56,4 +56,8 @@ const (
 	// GieModelNameRewriteKey is the header key for rewriting the model name
 	// before forwarding to the model server.
 	GieModelNameRewriteKey = "x-gateway-model-name-rewrite"
+
+	// HTTP2StatusPseudoHeader is the HTTP/2 pseudo-header carrying the response
+	// status code in an ext-proc response-headers event.
+	HTTP2StatusPseudoHeader = ":status"
 )
