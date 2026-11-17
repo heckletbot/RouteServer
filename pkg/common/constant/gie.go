@@ -34,8 +34,8 @@ const (
 	GieMetadataNamespace = "envoy.lb"
 
 	// GieDestinationEndpointServedKey is the metadata key Envoy sets to the
-	// endpoint that actually served the request (used for observability /
-	// health-check attribution in §3).
+	// endpoint that actually served the request (used for observability and
+	// health-check attribution).
 	GieDestinationEndpointServedKey = "x-gateway-destination-endpoint-served"
 
 	// GieSubsetFilterNamespace is the metadata namespace wrapping the subset

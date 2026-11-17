@@ -170,3 +170,45 @@ func TestSubsetEndpointsFromMetadata(t *testing.T) {
 		assert.Equal(t, []string{"10.0.1.15:8080"}, endpoints)
 	})
 }
+
+func TestServedEndpointFromMetadata(t *testing.T) {
+	key := constant.GieDestinationEndpointServedKey
+
+	t.Run("missing metadata means no evidence", func(t *testing.T) {
+		endpoint, ok := ServedEndpointFromMetadata(nil)
+		assert.False(t, ok)
+		assert.Empty(t, endpoint)
+	})
+
+	t.Run("unknown namespace is ignored", func(t *testing.T) {
+		md := testMetadata(t, "some.other.namespace", map[string]interface{}{key: "10.0.1.15:8080"})
+		_, ok := ServedEndpointFromMetadata(md)
+		assert.False(t, ok)
+	})
+
+	t.Run("absent key means the request never reached an instance", func(t *testing.T) {
+		md := testMetadata(t, constant.GieMetadataNamespace, map[string]interface{}{"other": "x"})
+		_, ok := ServedEndpointFromMetadata(md)
+		assert.False(t, ok)
+	})
+
+	t.Run("ip:port is returned", func(t *testing.T) {
+		md := testMetadata(t, constant.GieMetadataNamespace, map[string]interface{}{key: "10.0.1.15:8080"})
+		endpoint, ok := ServedEndpointFromMetadata(md)
+		assert.True(t, ok)
+		assert.Equal(t, "10.0.1.15:8080", endpoint)
+	})
+
+	t.Run("scheme and padding are normalized", func(t *testing.T) {
+		md := testMetadata(t, constant.GieMetadataNamespace, map[string]interface{}{key: " http://10.0.1.15:8080/ "})
+		endpoint, ok := ServedEndpointFromMetadata(md)
+		assert.True(t, ok)
+		assert.Equal(t, "10.0.1.15:8080", endpoint)
+	})
+
+	t.Run("blank value is not evidence", func(t *testing.T) {
+		md := testMetadata(t, constant.GieMetadataNamespace, map[string]interface{}{key: "  "})
+		_, ok := ServedEndpointFromMetadata(md)
+		assert.False(t, ok)
+	})
+}

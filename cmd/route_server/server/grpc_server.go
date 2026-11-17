@@ -149,6 +149,16 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 				h.runSchedule(srv, ctx, reqHeader, metadata, bodyBuf, reqPath, hasBody)
 				return nil
 			}
+		case *extProcPb.ProcessingRequest_RequestTrailers:
+			// Streamed bodies end with trailers instead of end_of_stream on the body.
+			logger.Log().Debugf("ext-proc: received request trailers, running scheduling pipeline")
+			if sendErr := srv.Send(handler.AckRequestTrailers()); sendErr != nil {
+				return status.Errorf(codes.Unknown, "ext-proc: failed to ack request trailers: %v", sendErr)
+			}
+			h.runSchedule(srv, ctx, reqHeader, metadata, bodyBuf, reqPath, hasBody)
+			return nil
+		default:
+			logger.Log().Warnf("ext-proc: unhandled request-side event %T", req.Request)
 		}
 	}
 }

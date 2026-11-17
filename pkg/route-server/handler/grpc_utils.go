@@ -150,6 +150,33 @@ func AckResponseBody() *extProcPb.ProcessingResponse {
 	}
 }
 
+// AckRequestHeaders acknowledges a request-header event without mutation.
+func AckRequestHeaders() *extProcPb.ProcessingResponse {
+	return &extProcPb.ProcessingResponse{
+		Response: &extProcPb.ProcessingResponse_RequestHeaders{
+			RequestHeaders: &extProcPb.HeadersResponse{Response: &extProcPb.CommonResponse{}},
+		},
+	}
+}
+
+// AckRequestTrailers acknowledges a request-trailer event without mutation.
+func AckRequestTrailers() *extProcPb.ProcessingResponse {
+	return &extProcPb.ProcessingResponse{
+		Response: &extProcPb.ProcessingResponse_RequestTrailers{
+			RequestTrailers: &extProcPb.TrailersResponse{},
+		},
+	}
+}
+
+// AckResponseTrailers acknowledges a response-trailer event without mutation.
+func AckResponseTrailers() *extProcPb.ProcessingResponse {
+	return &extProcPb.ProcessingResponse{
+		Response: &extProcPb.ProcessingResponse_ResponseTrailers{
+			ResponseTrailers: &extProcPb.TrailersResponse{},
+		},
+	}
+}
+
 func ExtractHeaders(hm *configPb.HeaderMap) http.Header {
 	h := http.Header{}
 	if hm == nil {

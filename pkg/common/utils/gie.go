@@ -105,3 +105,28 @@ func SubsetEndpointsFromMetadata(metadata *corev3.Metadata) ([]string, bool) {
 
 	return ParseEndpoints(hint.GetStringValue()), true
 }
+
+// ServedEndpointFromMetadata returns the endpoint the data plane actually routed
+// the request to: filterMetadata["envoy.lb"]["x-gateway-destination-endpoint-served"].
+// ok is false when the data plane did not report one.
+func ServedEndpointFromMetadata(metadata *corev3.Metadata) (string, bool) {
+	if metadata == nil {
+		return "", false
+	}
+
+	namespace, ok := metadata.GetFilterMetadata()[constant.GieMetadataNamespace]
+	if !ok || namespace == nil {
+		return "", false
+	}
+
+	value, ok := namespace.GetFields()[constant.GieDestinationEndpointServedKey]
+	if !ok || value == nil {
+		return "", false
+	}
+
+	endpoints := ParseEndpoints(value.GetStringValue())
+	if len(endpoints) == 0 {
+		return "", false
+	}
+	return endpoints[0], true
+}
