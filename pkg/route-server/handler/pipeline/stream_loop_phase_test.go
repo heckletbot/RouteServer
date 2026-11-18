@@ -284,17 +284,15 @@ func TestStreamLoopPhase_CancelledRequestReportsCanceledFailure(t *testing.T) {
 	assert.Equal(t, "decode-ins", failures[0].target)
 }
 
-// TestStreamLoopPhase_AcksAllEventTypes pins the wiring: every ext-proc event
-// type is consumed and answered with its own response type, even though payloads
-// are currently discarded.
-func TestStreamLoopPhase_AcksAllEventTypes(t *testing.T) {
+// TestStreamLoopPhase_AcksResponseSideAndTrailers pins which events this phase
+// answers. Request headers and body messages are not acked here: Process consumed
+// them all before the pipeline ran, and a second response for them makes Envoy log
+// "Spurious response message". Only request trailers can still arrive late.
+func TestStreamLoopPhase_AcksResponseSideAndTrailers(t *testing.T) {
 	events := []*extProcPb.ProcessingRequest{
 		responseHeadersEvent(200),
 		responseBodyEvent([]byte("chunk"), false),
 		responseTrailersEvent(),
-		// Request-side events that arrive after scheduling (streamed bodies).
-		{Request: &extProcPb.ProcessingRequest_RequestHeaders{RequestHeaders: &extProcPb.HttpHeaders{}}},
-		{Request: &extProcPb.ProcessingRequest_RequestBody{RequestBody: &extProcPb.HttpBody{Body: []byte("x"), EndOfStream: true}}},
 		{Request: &extProcPb.ProcessingRequest_RequestTrailers{RequestTrailers: &extProcPb.HttpTrailers{}}},
 	}
 	pipelineCtx, stream, schedulerMgr, _ := newStreamLoopTestContext(t, events, "decode-ins")
@@ -305,9 +303,7 @@ func TestStreamLoopPhase_AcksAllEventTypes(t *testing.T) {
 	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseHeaders{}, stream.sent[0].Response)
 	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseBody{}, stream.sent[1].Response)
 	assert.IsType(t, &extProcPb.ProcessingResponse_ResponseTrailers{}, stream.sent[2].Response)
-	assert.IsType(t, &extProcPb.ProcessingResponse_RequestHeaders{}, stream.sent[3].Response)
-	assert.IsType(t, &extProcPb.ProcessingResponse_RequestBody{}, stream.sent[4].Response)
-	assert.IsType(t, &extProcPb.ProcessingResponse_RequestTrailers{}, stream.sent[5].Response)
+	assert.IsType(t, &extProcPb.ProcessingResponse_RequestTrailers{}, stream.sent[3].Response)
 	assert.Empty(t, schedulerMgr.snapshot())
 }
 

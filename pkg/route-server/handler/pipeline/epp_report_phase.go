@@ -132,7 +132,6 @@ func (p *EPPReportPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 		logger.Log().Debugf("epp_report [%s]: sent schedule response (headers=%d) for request [%s]",
 			p.PhaseName(), len(headers), ctx.RequestId())
 
-		// BodyResponse ack — only if the request had a body
 		hasBody := false
 		if grpcSrc, ok := ctx.ReqSource.(*GrpcRequestSource); ok {
 			hasBody = grpcSrc.HasBody

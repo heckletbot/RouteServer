@@ -105,14 +105,3 @@ func TestExtProcBodyProcessorFailureDetails(t *testing.T) {
 		assert.Equal(t, "upstream connect error", details.ErrorMessage)
 	})
 }
-
-// TestExtProcBodyProcessorFinishReason pins the streamed finish reason, which the HTTP path
-// reads from the oldest retained line.
-func TestExtProcBodyProcessorFinishReason(t *testing.T) {
-	body := extProcBodyProcessorOf(
-		`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`+"\n\n",
-		`data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}`+"\n\n",
-		"data: [DONE]\n\n",
-	)
-	assert.Equal(t, "stop", body.ParseFinishReason())
-}

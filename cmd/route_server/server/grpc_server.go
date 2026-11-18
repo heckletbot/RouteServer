@@ -97,6 +97,7 @@ func (h *extProcHealthServer) Check(_ context.Context,
 	}
 }
 
+// todo: 处理集群状态下的正确readiness含义，需要和gie要求对齐
 func (h *extProcHealthServer) readiness() healthgrpc.HealthCheckResponse_ServingStatus {
 	if h.probe == nil {
 		return healthgrpc.HealthCheckResponse_SERVING
@@ -207,7 +208,8 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 }
 
 func (h *ExtProcHandler) runSchedule(srv extProcPb.ExternalProcessor_ProcessServer,
-	ctx context.Context, header http.Header, metadata *corev3.Metadata, body []byte, path string, hasBody bool) {
+	ctx context.Context, header http.Header, metadata *corev3.Metadata, body []byte, path string,
+	hasBody bool) {
 	src := &pipeline.GrpcRequestSource{
 		Ctx:         ctx,
 		Hdr:         header,

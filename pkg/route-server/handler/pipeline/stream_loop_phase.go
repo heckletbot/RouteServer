@@ -31,8 +31,10 @@ import (
 	"route-server/pkg/common/health"
 	common_infer "route-server/pkg/common/infer"
 	"route-server/pkg/common/logger"
+	"route-server/pkg/common/openai"
 	"route-server/pkg/common/utils"
 	"route-server/pkg/route-server/handler"
+	"route-server/pkg/route-server/metrics"
 )
 
 // StreamLoopPhaseName is the registered type name for the EPP stream-loop phase.
@@ -76,7 +78,7 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 		ctx.InferManager.WorkerEventCollector.OnRequestNew(servingReq, ctx.RequestContext.InferMsg)
 	}
 
-	// WriteToHeaderPhase has already sent the request-side responses
+	// EPPReportPhase has already sent the request-side responses
 	// Here we only handle response-side events.
 	var statusCode int
 	var servedEndpoint string
@@ -154,8 +156,8 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 				if remainder := chunks % 5; remainder != 0 {
 					p.reportTokenEvent(ctx, servingReq, remainder)
 				}
-				logger.Log().Debugf("stream_loop [%s]: response body end (total=%d, chunks=%d) for request [%s]",
-					p.PhaseName(), body.TotalBytes(), chunks, ctx.RequestId())
+				logger.Log().Debugf("stream_loop [%s]: response body end for request [%s]， total chunks cnt=%d",
+					p.PhaseName(), ctx.RequestId(), chunks)
 			}
 			ack = handler.AckResponseBody()
 
@@ -163,13 +165,6 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 			logger.Log().Debugf("stream_loop [%s]: response trailers for request [%s]",
 				p.PhaseName(), ctx.RequestId())
 			ack = handler.AckResponseTrailers()
-
-		// Late request-side events (streamed request bodies arrive after scheduling).
-		case *extProcPb.ProcessingRequest_RequestHeaders:
-			ack = handler.AckRequestHeaders()
-
-		case *extProcPb.ProcessingRequest_RequestBody:
-			ack = handler.AckBody()
 
 		case *extProcPb.ProcessingRequest_RequestTrailers:
 			ack = handler.AckRequestTrailers()
@@ -241,10 +236,7 @@ func (p *StreamLoopPhase) servingRequest(ctx *PipelineContext) utils.GenerateReq
 	return wrapped
 }
 
-// reportOutcome reports the single lifecycle event of the request: a 5xx (or a
-// cancelled request) goes through ReportInstanceFailure, anything else counts as
-// success. statusCode 0 means no response headers were observed (e.g. the data
-// plane skips response forwarding).
+// reportOutcome reports the single lifecycle event of the request
 func (p *StreamLoopPhase) reportOutcome(ctx *PipelineContext, servingReq utils.GenerateRequest,
 	statusCode int, servedEndpoint string, body *handler.ExtProcBodyProcessor, cancelErr error) {
 	if servingReq == nil || ctx.InferManager == nil {
@@ -263,16 +255,12 @@ func (p *StreamLoopPhase) reportOutcome(ctx *PipelineContext, servingReq utils.G
 		return
 	}
 
-	// Token metrics are recorded for both outcomes, exactly like the HTTP path.
-	if usage := body.ParseAndRecordTokens(); usage != nil {
-		logger.Log().Debugf("stream_loop [%s]: request [%s] usage prompt=%d completion=%d",
-			p.PhaseName(), ctx.RequestId(), usage.PromptTokens, usage.CompletionTokens)
-	}
+	usage := body.ParseAndRecordTokens()
+	p.recordLatency(ctx, usage)
+	p.logSummary(ctx, servingReq, statusCode, servedEndpoint, usage, body)
 
 	if statusCode < http.StatusInternalServerError {
 		collector.OnRequestSuccess(servingReq, inferMsg)
-		logger.Log().Debugf("stream_loop [%s]: request [%s] finished with status %d, success reported",
-			p.PhaseName(), ctx.RequestId(), statusCode)
 		return
 	}
 
@@ -282,6 +270,77 @@ func (p *StreamLoopPhase) reportOutcome(ctx *PipelineContext, servingReq utils.G
 		p.PhaseName(), ctx.RequestId(), statusCode, target.GetInstance(servingReq.GetType()),
 		servingReq.GetType(), servedEndpoint, details.ErrorMessage)
 	p.reportFailure(ctx, servingReq, collector, target, details)
+}
+
+// recordLatency records TTFT/TPOT and the per-token latencies, mirroring what
+// PostDecodePhaseProcess does for the HTTP pipelines.
+func (p *StreamLoopPhase) recordLatency(ctx *PipelineContext, usage *openai.Usage) {
+	perfMetrics := ctx.GetPerfMetrics()
+	if perfMetrics == nil || perfMetrics.FirstToken.IsZero() {
+		// No token was observed, or the pipeline ran without a prepare phase.
+		return
+	}
+
+	stopTime := time.Now()
+	perfMetrics.FinishTime = stopTime
+
+	ttftSec := 0.0
+	if perfMetrics.FirstToken.After(perfMetrics.StartTime) {
+		ttftSec = perfMetrics.FirstToken.Sub(perfMetrics.StartTime).Seconds()
+	}
+
+	completionTokens := 0
+	if usage != nil {
+		completionTokens = usage.CompletionTokens
+	}
+	tpotSec := 0.0
+	if completionTokens > 1 {
+		decodeDuration := stopTime.Sub(perfMetrics.FirstToken)
+		tpotSec = computeTPOT(ctx, perfMetrics.StartTime, stopTime, completionTokens-1, decodeDuration)
+		if tpotSec > 0 {
+			metrics.RecordTPOT(tpotSec, completionTokens-1)
+		}
+	}
+	if ttftSec > 0 {
+		metrics.RecordTTFT(ttftSec)
+	}
+
+	perfMetrics.Metrics.Store(constant.FirstTokenLatencyMs,
+		perfMetrics.FirstToken.Sub(perfMetrics.StartTime).Milliseconds())
+	if !perfMetrics.FirstDTokenTime.IsZero() {
+		perfMetrics.Metrics.Store(constant.FirstDTokenLatencyMs,
+			perfMetrics.FirstDTokenTime.Sub(perfMetrics.StartTime).Milliseconds())
+	}
+	if !perfMetrics.FirstDTokenTime.IsZero() && perfMetrics.SecondDTokenTime.After(perfMetrics.FirstDTokenTime) {
+		perfMetrics.Metrics.Store(constant.SecondDTokenLatencyMs,
+			perfMetrics.SecondDTokenTime.Sub(perfMetrics.FirstDTokenTime).Milliseconds())
+	}
+}
+
+// logSummary reports the request outcome in one line, including the finish reason.
+func (p *StreamLoopPhase) logSummary(ctx *PipelineContext, servingReq utils.GenerateRequest,
+	statusCode int, servedEndpoint string, usage *openai.Usage, body *handler.ExtProcBodyProcessor) {
+	promptTokens, completionTokens := 0, 0
+	if usage != nil {
+		promptTokens, completionTokens = usage.PromptTokens, usage.CompletionTokens
+	}
+	perfMetrics := ctx.GetPerfMetrics()
+	ttftMs, decodeMs := int64(0), int64(0)
+	if perfMetrics != nil && !perfMetrics.FirstToken.IsZero() {
+		ttftMs = perfMetrics.FirstToken.Sub(perfMetrics.StartTime).Milliseconds()
+		if finish := perfMetrics.FinishTime; !finish.IsZero() {
+			decodeMs = finish.Sub(perfMetrics.FirstToken).Milliseconds()
+		}
+	}
+
+	instance := ""
+	if inferMsg := ctx.RequestContext.InferMsg; inferMsg != nil {
+		instance = inferMsg.GetInstance(servingReq.GetType())
+	}
+	logger.Log().Infof("stream_loop [%s]: request [%s] done, instance=%s role=%s status=%d served=%q "+
+		"finish_reason=%s prompt_tokens=%d completion_tokens=%d ttft_ms=%d decode_ms=%d",
+		p.PhaseName(), ctx.RequestId(), instance, servingReq.GetType(), statusCode, servedEndpoint,
+		body.ParseFinishReason(), promptTokens, completionTokens, ttftMs, decodeMs)
 }
 
 // attributedMsg points the failure at the instance the data plane really used.
