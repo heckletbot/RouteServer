@@ -120,11 +120,58 @@ func BuildScheduleResponse(headers, metadata map[string]string, statusCode int, 
 	return resp
 }
 
-func AckBody() *extProcPb.ProcessingResponse {
-	return &extProcPb.ProcessingResponse{
-		Response: &extProcPb.ProcessingResponse_RequestBody{
-			RequestBody: &extProcPb.BodyResponse{
-				Response: &extProcPb.CommonResponse{},
+// BuildRequestBodyResponses builds the response(s) that answer the request body.
+//
+// Under request_body_mode: FULL_DUPLEX_STREAMED the data plane discards the chunks
+// it received and injects only what these responses carry
+// (handleDuplexStreamedBodyResponse -> injectDataToFilterChain), so the whole body
+// has to be echoed back, with end_of_stream set on the last response.
+//
+// limit caps the payload of a single response; a non-positive limit sends the body
+// in one response. Splitting is only needed when the body can exceed the gRPC
+// message size limit.
+func BuildRequestBodyResponses(body []byte, limit int) []*extProcPb.ProcessingResponse {
+	chunks := splitByLimit(body, limit)
+	responses := make([]*extProcPb.ProcessingResponse, 0, len(chunks))
+	for i, chunk := range chunks {
+		responses = append(responses, &extProcPb.ProcessingResponse{
+			Response: &extProcPb.ProcessingResponse_RequestBody{
+				RequestBody: &extProcPb.BodyResponse{
+					Response: streamedBodyResponse(chunk, i == len(chunks)-1),
+				},
+			},
+		})
+	}
+	return responses
+}
+
+// splitByLimit cuts body into at most limit-sized pieces. A non-positive limit
+// yields a single piece, and an empty body still yields one (the last response of a
+// direction must exist so that end_of_stream can be signalled).
+func splitByLimit(body []byte, limit int) [][]byte {
+	if limit <= 0 || len(body) <= limit {
+		return [][]byte{body}
+	}
+	chunks := make([][]byte, 0, len(body)/limit+1)
+	for start := 0; start < len(body); start += limit {
+		end := start + limit
+		if end > len(body) {
+			end = len(body)
+		}
+		chunks = append(chunks, body[start:end])
+	}
+	return chunks
+}
+
+// streamedBodyResponse builds the FULL_DUPLEX_STREAMED body payload.
+func streamedBodyResponse(chunk []byte, endOfStream bool) *extProcPb.CommonResponse {
+	return &extProcPb.CommonResponse{
+		BodyMutation: &extProcPb.BodyMutation{
+			Mutation: &extProcPb.BodyMutation_StreamedResponse{
+				StreamedResponse: &extProcPb.StreamedBodyResponse{
+					Body:        chunk,
+					EndOfStream: endOfStream,
+				},
 			},
 		},
 	}
@@ -140,11 +187,11 @@ func AckResponseHeaders() *extProcPb.ProcessingResponse {
 	}
 }
 
-func AckResponseBody() *extProcPb.ProcessingResponse {
+func AckResponseBody(chunk []byte, endOfStream bool) *extProcPb.ProcessingResponse {
 	return &extProcPb.ProcessingResponse{
 		Response: &extProcPb.ProcessingResponse_ResponseBody{
 			ResponseBody: &extProcPb.BodyResponse{
-				Response: &extProcPb.CommonResponse{},
+				Response: streamedBodyResponse(chunk, endOfStream),
 			},
 		},
 	}

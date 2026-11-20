@@ -22,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -41,8 +42,9 @@ import (
 // startGrpcExtProcServer starts the Envoy ext-proc gRPC server.
 // probe carries the same liveness/readiness decision the HTTP probes use; nil
 // falls back to reporting SERVING (used by tests that do not build a ProbeHandler).
+// gracefulStopTimeout bounds the shutdown wait; a non-positive value uses the default.
 func startGrpcExtProcServer(ctx context.Context, addr string, handler extProcPb.ExternalProcessorServer,
-	probe *ProbeHandler) error {
+	probe *ProbeHandler, gracefulStopTimeout time.Duration) error {
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("grpc server listen on %s failed: %w", addr, err)
@@ -70,10 +72,29 @@ func startGrpcExtProcServer(ctx context.Context, addr string, handler extProcPb.
 	go func() {
 		<-ctx.Done()
 		logger.Log().Infof("gRPC ext-proc server shutting down (context cancelled)")
-		grpcServer.GracefulStop()
+		stopGrpcServer(grpcServer, gracefulStopTimeout)
 	}()
 
 	return nil
+}
+
+// stopGrpcServer waits for in-flight streams to finish, but never forever: an
+// ext-proc stream lasts as long as the inference request it serves, so a stuck peer
+// must not be able to block process shutdown.
+func stopGrpcServer(grpcServer *grpc.Server, timeout time.Duration) {
+	stopped := make(chan struct{})
+	go func() {
+		grpcServer.GracefulStop()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+		logger.Log().Infof("gRPC ext-proc server stopped gracefully")
+	case <-time.After(timeout):
+		logger.Log().Warnf("gRPC ext-proc server did not stop within %s, forcing stop", timeout)
+		grpcServer.Stop()
+	}
 }
 
 // extProcHealthServer answers the gRPC health protocol for the EPP service names.
@@ -210,14 +231,19 @@ func (h *ExtProcHandler) Process(srv extProcPb.ExternalProcessor_ProcessServer) 
 func (h *ExtProcHandler) runSchedule(srv extProcPb.ExternalProcessor_ProcessServer,
 	ctx context.Context, header http.Header, metadata *corev3.Metadata, body []byte, path string,
 	hasBody bool) {
+	maxBodyResponseBytes := 0
+	if h.cfg.GrpcServer != nil {
+		maxBodyResponseBytes = h.cfg.GrpcServer.MaxBodyResponseBytes
+	}
 	src := &pipeline.GrpcRequestSource{
-		Ctx:         ctx,
-		Hdr:         header,
-		BodyBytes:   body,
-		Path:        path,
-		Stream:      srv,
-		MetadataCtx: metadata,
-		HasBody:     hasBody,
+		Ctx:                  ctx,
+		Hdr:                  header,
+		BodyBytes:            body,
+		Path:                 path,
+		Stream:               srv,
+		MetadataCtx:          metadata,
+		HasBody:              hasBody,
+		MaxBodyResponseBytes: maxBodyResponseBytes,
 	}
 
 	h.infer.GrpcInfer(src)

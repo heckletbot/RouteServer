@@ -159,7 +159,7 @@ func (p *StreamLoopPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 				logger.Log().Debugf("stream_loop [%s]: response body end for request [%s]， total chunks cnt=%d",
 					p.PhaseName(), ctx.RequestId(), chunks)
 			}
-			ack = handler.AckResponseBody()
+			ack = handler.AckResponseBody(v.ResponseBody.Body, v.ResponseBody.EndOfStream)
 
 		case *extProcPb.ProcessingRequest_ResponseTrailers:
 			logger.Log().Debugf("stream_loop [%s]: response trailers for request [%s]",

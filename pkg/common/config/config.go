@@ -32,12 +32,17 @@ const (
 	DefaultMaxIdleConnsPerHost = 1800
 	DefaultIdleConnTimeout     = 10
 	DefaultConnectionRetry     = 3
-	TraceTypeLog               = "log"
-	TraceTypeNone              = "none"
-	TraceTypeOtel              = "otel"
-	TraceCompose               = "compose"
-	DefaultJaegerServiceName   = "RouteServer"
-	DefaultJaegerEndpoint      = ""
+	// DefaultGrpcGracefulStopTimeoutMs is deliberately long: an ext-proc stream lives
+	// as long as the inference request it serves, and cutting it early would break a
+	// response that is already streaming to the client. It only exists so that a stuck
+	// stream cannot block shutdown forever.
+	DefaultGrpcGracefulStopTimeoutMs = 600 * 1000
+	TraceTypeLog                     = "log"
+	TraceTypeNone                    = "none"
+	TraceTypeOtel                    = "otel"
+	TraceCompose                     = "compose"
+	DefaultJaegerServiceName         = "RouteServer"
+	DefaultJaegerEndpoint            = ""
 
 	DefaultCircuitBreakerFailureRateThreshold = 0.6
 	DefaultCircuitBreakerMinRequestCount      = 10
@@ -122,6 +127,15 @@ type ServerConfig struct {
 type GrpcServerConfig struct {
 	Enabled bool `yaml:"enabled"`
 	Port    int  `yaml:"port"`
+	// GracefulStopTimeoutMs bounds how long a shutdown waits for in-flight ext-proc
+	// streams before the server is stopped forcibly. 0 means the built-in default.
+	GracefulStopTimeoutMs int `yaml:"graceful-stop-timeout-ms"`
+	// MaxBodyResponseBytes caps how much body a single ext-proc body response
+	// carries. A non-positive value (the default) sends the whole body in one
+	// response. Setting it is only needed when request bodies can exceed the gRPC
+	// message size limit: the whole request body has to be echoed back in
+	// FULL_DUPLEX_STREAMED mode, so an oversized body has to be split.
+	MaxBodyResponseBytes int `yaml:"max-body-response-bytes"`
 }
 
 type HttpConfig struct {

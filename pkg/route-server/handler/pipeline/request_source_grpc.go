@@ -43,6 +43,9 @@ type GrpcRequestSource struct {
 	MetadataCtx *corev3.Metadata
 	// HasBody records whether the request had a body
 	HasBody bool
+	// MaxBodyResponseBytes caps the payload of one ext-proc body response; a
+	// non-positive value echoes the whole body in a single response.
+	MaxBodyResponseBytes int
 	// cachedReq is built once and reused
 	cachedReq *http.Request
 }

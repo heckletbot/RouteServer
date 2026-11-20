@@ -132,15 +132,27 @@ func (p *EPPReportPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 		logger.Log().Debugf("epp_report [%s]: sent schedule response (headers=%d) for request [%s]",
 			p.PhaseName(), len(headers), ctx.RequestId())
 
+		// The whole request body is echoed back: FULL_DUPLEX_STREAMED makes the data
+		// plane inject what these responses carry, so it must not be dropped.
 		hasBody := false
+		bodyBytes := []byte(nil)
+		maxBodyResponseBytes := 0
 		if grpcSrc, ok := ctx.ReqSource.(*GrpcRequestSource); ok {
 			hasBody = grpcSrc.HasBody
+			bodyBytes = grpcSrc.BodyBytes
+			maxBodyResponseBytes = grpcSrc.MaxBodyResponseBytes
 		}
 		if hasBody {
-			if sendErr := stream.Send(handler.AckBody()); sendErr != nil {
-				logger.Log().Errorf("epp_report [%s]: failed to ack body for request [%s]: %v",
-					p.PhaseName(), ctx.RequestId(), sendErr)
+			responses := handler.BuildRequestBodyResponses(bodyBytes, maxBodyResponseBytes)
+			for i, resp := range responses {
+				if sendErr := stream.Send(resp); sendErr != nil {
+					logger.Log().Errorf("epp_report [%s]: failed to send body response (%d/%d, %d bytes) for request [%s]: %v",
+						p.PhaseName(), i+1, len(responses), len(bodyBytes), ctx.RequestId(), sendErr)
+					break
+				}
 			}
+			logger.Log().Debugf("epp_report [%s]: echoed %d body response(s), %d bytes for request [%s]",
+				p.PhaseName(), len(responses), len(bodyBytes), ctx.RequestId())
 		}
 	}
 
