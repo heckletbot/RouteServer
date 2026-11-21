@@ -17,6 +17,7 @@
 package request
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"math"
@@ -74,23 +75,34 @@ func (req *GenerateRequestImplV1) GetApcStrategyType() string {
 	return req.apcStrategyType
 }
 
-func NewBasicRequestImplForPipeline(request *http.Request) (*GenerateRequestImplV1, error) {
-	bodyBytes, err := io.ReadAll(request.Body)
-	if err != nil {
-		return nil, err
+func NewBasicRequestImplForPipeline(request *http.Request, allowEmptyBody bool) (*GenerateRequestImplV1, error) {
+	// A body-less request may carry a nil Body (http.NewRequest with a nil reader)
+	var bodyBytes []byte
+	if request.Body != nil {
+		var err error
+		if bodyBytes, err = io.ReadAll(request.Body); err != nil {
+			return nil, err
+		}
+	}
+
+	impl := &GenerateRequestImplV1{
+		OriginBodyBytes:             bodyBytes,
+		outputFirstTokenFromPrefill: OutputFirstTokenFromPrefill,
+		header:                      request.Header,
+		urlPath:                     request.URL.Path,
+	}
+
+	// no body, build an empty modifier
+	if allowEmptyBody && len(bytes.TrimSpace(bodyBytes)) == 0 {
+		impl.RawBody = &utils.JSONModifier{}
+		return impl, nil
 	}
 
 	raw, err := utils.NewJSONModifier(bodyBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal request body to raw json obj: %v", err)
 	}
-	impl := &GenerateRequestImplV1{
-		OriginBodyBytes:             bodyBytes,
-		outputFirstTokenFromPrefill: OutputFirstTokenFromPrefill,
-		RawBody:                     raw,
-		header:                      request.Header,
-		urlPath:                     request.URL.Path,
-	}
+	impl.RawBody = raw
 
 	var validateErr error
 	if impl.IsMessages() {

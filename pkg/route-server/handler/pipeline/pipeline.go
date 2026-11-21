@@ -24,7 +24,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/goccy/go-yaml"
 	"route-server/pkg/common/constant"
 	"route-server/pkg/common/errs"
 	utils2 "route-server/pkg/common/infer"
@@ -32,6 +31,8 @@ import (
 	"route-server/pkg/common/trace"
 	"route-server/pkg/common/utils"
 	"route-server/pkg/route-server/handler/request"
+
+	"github.com/goccy/go-yaml"
 )
 
 const PipelineConfigDir = "pipelines"
@@ -397,7 +398,9 @@ func (p *Pipeline) preparePipeline(ctx *PipelineContext) *errs.RSError {
 	reqCtx := ctx.GetRequestCtx()
 	// only the main pipeline will recompute req id
 	if p.isMain {
-		parsedReq, err := request.NewBasicRequestImplForPipeline(ctx.ReqSource.HTTPRequest())
+		// In EPP mode the body is optional: a GET or a probe the data plane still run schedule
+		parsedReq, err := request.NewBasicRequestImplForPipeline(ctx.ReqSource.HTTPRequest(),
+			constant.IsEPPMode(ctx.ServerCfg.InferMode))
 		// Generate tracer first, then process error
 		reqCtx.ParsedRequest = parsedReq
 		reqId := ctx.RequestId()

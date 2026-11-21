@@ -137,8 +137,7 @@ const (
 	MetaServerMMMode = "MetaServer-CPCD"
 	PDEPPMode        = "PD-EPP"
 	HybridEPPMode    = "Hybrid-EPP"
-
-	TextType = "text"
+	TextType         = "text"
 
 	HybridModeMetricsYml = "metrics_config_vllm_0.12.0_hybrid.yaml"
 
@@ -184,3 +183,10 @@ const (
 )
 
 var ServerName string
+
+// IsEPPMode reports whether the infer mode schedules for an external data plane
+// (ext-proc) instead of proxying requests itself. In these modes the request body is
+// optional: the EPP only picks an endpoint, so a bodyless request still gets one.
+func IsEPPMode(inferMode string) bool {
+	return inferMode == PDEPPMode || inferMode == HybridEPPMode
+}
