@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -970,7 +971,7 @@ func NewManager(rootCfg *config.Config, schedulerManager scheduler.Manager,
 		Duration: 30,
 	}
 	metrics.InitMetrics(&metricsCfg)
-	err := initMetricsRegistration(schedulerManager, monitorClient)
+	err := initMetricsRegistration(schedulerManager, monitorClient, rootCfg.ServerConfig.CoordRouting != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1032,8 +1033,11 @@ func newInstanceManager(cfg config.InstanceManagerCfg, httpCfg config.HttpConfig
 	return instanceManager
 }
 
-func initMetricsRegistration(schedulerManager scheduler.Manager, monitor monitorclient.MonitorClient) error {
+func initMetricsRegistration(schedulerManager scheduler.Manager, monitor monitorclient.MonitorClient, coordEnabled bool) error {
 	needMetrics := schedulerManager.GetStatsRegistrations()
+	if coordEnabled {
+		appendCoordLoadMetrics(needMetrics)
+	}
 	err := monitor.Init(needMetrics)
 	if err != nil {
 		return fmt.Errorf("failed to init monitor with needMetrics %v, err = %v", needMetrics, err)
@@ -1041,6 +1045,41 @@ func initMetricsRegistration(schedulerManager scheduler.Manager, monitor monitor
 		logger.Log().Infof("success to register metrics %v", needMetrics)
 	}
 	return nil
+}
+
+// coordLoadMetrics are the vLLM gauges coord reads to decide whether a prefill
+// or decode worker is idle. They are subscribed beside the scheduler's own
+// NeedStatsList: APC and the other schedulers do not declare them, and an
+// empty intersection drops the whole role from scraping.
+var coordLoadMetrics = []string{
+	constant.MetricNumRequestsRunning,
+	constant.MetricNumRequestsWaiting,
+	constant.MetricKVCacheUsagePerc,
+}
+
+// appendCoordLoadMetrics adds coord's gauges to the prefill and decode
+// subscriptions. A role with no scheduler still gets the three names, so its
+// stats are not left at zero.
+func appendCoordLoadMetrics(registrations map[string][]string) {
+	for _, role := range []string{constant.Prefill, constant.Decode} {
+		registrations[role] = unionMetricNames(registrations[role], coordLoadMetrics)
+	}
+}
+
+func unionMetricNames(existing, extras []string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(extras))
+	out := make([]string, 0, len(existing)+len(extras))
+	for _, names := range [][]string{existing, extras} {
+		for _, name := range names {
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func newInstance(id string, route config.Route, cfg *config.InstanceManagerCfg,
