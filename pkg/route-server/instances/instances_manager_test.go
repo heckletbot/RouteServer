@@ -276,6 +276,38 @@ func TestMonitorRegistrationInit(t *testing.T) {
 	}
 }
 
+func TestInitMetricsRegistrationAddsCoordLoadMetrics(t *testing.T) {
+	schedulerManager := testSchedulerManager(t, "100", constant.MetricNumRequestsRunning, "")
+	monitorClient := &TestMonitorClient{}
+	if err := initMetricsRegistration(schedulerManager, monitorClient, true); err != nil {
+		t.Fatalf("initMetricsRegistration() error = %v", err)
+	}
+
+	wantPrefill := []string{
+		constant.MetricKVCacheUsagePerc,
+		constant.MetricNumRequestsRunning,
+		constant.MetricNumRequestsWaiting,
+	}
+	if !reflect.DeepEqual(monitorClient.metricsRegisters[constant.Prefill], wantPrefill) {
+		t.Errorf("prefill metrics = %v, want %v", monitorClient.metricsRegisters[constant.Prefill], wantPrefill)
+	}
+	if !reflect.DeepEqual(monitorClient.metricsRegisters[constant.Decode], wantPrefill) {
+		t.Errorf("decode metrics = %v, want %v", monitorClient.metricsRegisters[constant.Decode], wantPrefill)
+	}
+}
+
+func TestInitMetricsRegistrationLeavesStatsUnchangedWithoutCoord(t *testing.T) {
+	schedulerManager := testSchedulerManager(t, "100", "stat1,stat2", "")
+	monitorClient := &TestMonitorClient{}
+	if err := initMetricsRegistration(schedulerManager, monitorClient, false); err != nil {
+		t.Fatalf("initMetricsRegistration() error = %v", err)
+	}
+	want := schedulerManager.GetStatsRegistrations()
+	if !reflect.DeepEqual(monitorClient.metricsRegisters, want) {
+		t.Errorf("metrics = %v, want %v", monitorClient.metricsRegisters, want)
+	}
+}
+
 func PrepareCfg() *config.InstanceManagerCfg {
 	cfg := config.InstanceManagerCfg{
 		InstanceClientType: "vllm",
@@ -1812,7 +1844,7 @@ func NewManagerWithInstance(rootCfg *config.Config, schedulerManager scheduler.M
 		Duration: 30,
 	}
 	metrics.InitMetrics(&metricsCfg)
-	err := initMetricsRegistration(schedulerManager, monitorClient)
+	err := initMetricsRegistration(schedulerManager, monitorClient, rootCfg.ServerConfig.CoordRouting != nil)
 	if err != nil {
 		return nil, err
 	}
