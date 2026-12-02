@@ -14,7 +14,7 @@ RouteServer 是一个分布式 OpenAI 推理编排前端，面向大语言模型
   - [EPD Disaggregate](orchestrations/epd-disaggregate.zh-CN.md)：Encode、Prefill、Decode 三个阶段完全分离到独立的 vLLM 实例。
   - [Layerwise CDCP](orchestrations/layerwise-cdcp.zh-CN.md)：vLLM PD 分离部署，其中 Prefill 在预填充过程中以逐层（layerwise）方式主动将 prompt KV cache 推送给 Decode。参见 [vllm-ascend issue](https://github.com/vllm-project/vllm-ascend/issues/4842)。
 
-- 支持多种面向 LLM 推理的负载均衡与调度算法。参见 [load-balancing](load-balancing.zh-CN.md)。
+- 支持多种面向 LLM 推理的负载均衡与调度算法。参见 [load-balancing](load-balancing.zh-CN.md)。PD 分离下的弹性路由见 [Coord 弹性路由](coord-routing.zh-CN.md)。
 
 - 多粒度故障检测、隔离与自动恢复：在单机与分布式系统中，均通过请求错误类型识别、实例输出 token 表现、主动探针请求等机制收集请求处理信息并感知推理实例故障，实时执行隔离。
 
