@@ -122,7 +122,7 @@ server:
 
 ## coord-routing
 
-`coord-routing` 是可选项。只有本节和 pipeline 里的 `CoordRoute` 阶段同时存在才开启；只写其中一个，启动失败。没有结构体标签默认值：没写的数字是 0，半填的配置在启动期失败，而不是悄悄变成永不命中。
+`coord-routing` 是可选项。只有本节和 pipeline 里的 `CoordRoute` 阶段同时存在才开启；只写其中一个，启动失败。没有结构体标签默认值：没写的数字是 0，半填的配置在启动期失败，而不是悄悄变成永不命中。算法见 [Coord 弹性路由](coord-routing.zh-CN.md)。
 
 恰好一个角色空闲，且未命中 token 落在该角色窗口内时，请求由那个空闲 worker 整段服务，后续的 prefill 与 decode 拆分不再执行。未命中 token 是 token 数减去该 worker 的总前缀命中；总命中是 Disk，已经包含更快的层，各层不相加。token 数来自 `conductor.token-source`：`render` 请求 `/v1/chat/completions/render`，`tokenize` 请求 `POST /tokenize`。没有 query 结果时按整段 token 数比较。请求没有这组 token 时长度为 0，仍走 PD。某一侧要算作全忙，这一侧必须有 worker，且每个 worker 的快照都未过期、其中没有空闲 worker。角色不是 prefill 或 decode 的 worker 不参与判断。`*-hybrid-max-input-tokens: 0` 表示该角色不参与本地路由，此时对应的 `*-local-min-input-tokens` 必须为 0。被关掉的角色仍参与失衡判断：它的 worker 只按空闲阈值区分忙闲。该角色的 `*-hybrid-max-inflight` 可以为 0；这个 0 不是占槽上限，也不会把该角色算成全忙。decode 下限配 0 时，实际命中区间是 `(0, 1024]`。
 
