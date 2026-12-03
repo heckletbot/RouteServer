@@ -127,6 +127,9 @@ func (s *SchedulePhase) Init(phaseCfg *common_infer.PhaseConfig) error {
 }
 
 func (s *SchedulePhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.RSError) {
+	if ctx.shouldScheduleRandomly() {
+		return s.scheduleRandomly(ctx)
+	}
 	if ctx.ServerCfg.InferMode == constant.LayerwiseMMMode && s.targetInstanceType == constant.Decode {
 		flag := ctx.WaitForKVTransferSend(s.ReqTimeoutMS)
 		if !flag {
@@ -165,13 +168,32 @@ func (s *SchedulePhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.RSErro
 	}
 
 	if instanceId == "" {
-		rsError = errs.NewRSMaError(errs.ServiceUnavailableErr.BuildArgs(s.RelateInstanceType(),
-			fmt.Sprintf("fail to schedule [%s] request, reason: no instance returned by scheduler", s.targetInstanceType)),
-			s.StageName())
-		return rsError
+		return s.noAvailableInstanceError()
 	}
 
 	return nil
+}
+
+func (s *SchedulePhase) scheduleRandomly(ctx *PipelineContext) *errs.RSError {
+	role := s.targetInstanceType
+	msg := ctx.RequestContext.InferMsg
+	var endpoints []string
+	if role == constant.Decode {
+		// The gateway routes to Decode. Prefill is handed to the sidecar.
+		endpoints, _ = utils.SubsetEndpointsFromMetadata(ctx.Metadata())
+	}
+	id := ctx.InferManager.InstanceMgr.PickRandomAvailable(role, endpoints)
+	if id == "" {
+		return s.noAvailableInstanceError()
+	}
+	msg.SetInstance(role, id)
+	return nil
+}
+
+func (s *SchedulePhase) noAvailableInstanceError() *errs.RSError {
+	return errs.NewRSMaError(errs.ServiceUnavailableErr.BuildArgs(s.targetInstanceType,
+		fmt.Sprintf("fail to schedule [%s] request, reason: no instance returned by scheduler", s.targetInstanceType)),
+		s.StageName())
 }
 
 func (s *SchedulePhase) RelateInstanceType() string {

@@ -23,10 +23,17 @@ import (
 	"sync"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	"github.com/gin-gonic/gin"
 	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	instanceclient "route-server/pkg/common/client/instance-client"
+	"route-server/pkg/common/config"
 	"route-server/pkg/common/constant"
 	"route-server/pkg/common/health"
+	commoninfer "route-server/pkg/common/infer"
 	"route-server/pkg/common/trace"
 )
 
@@ -275,4 +282,79 @@ func TestSchedulePhase_MemoryLeaks(t *testing.T) {
 			g.Expect(retrievedId).To(gomega.Equal(instanceId))
 		}
 	})
+}
+
+func TestBodylessEPPRouting(t *testing.T) {
+	for _, mode := range []string{constant.PDEPPMode, constant.HybridEPPMode} {
+		t.Run(mode, func(t *testing.T) {
+			endpoint := "10.0.0.4:8000"
+			prefillEndpoint := "10.0.0.5:8000"
+			stream := &scriptedExtProcStream{}
+			src := &GrpcRequestSource{Stream: stream, Path: "/v1/models", MetadataCtx: &corev3.Metadata{FilterMetadata: map[string]*structpb.Struct{
+				constant.GieSubsetFilterNamespace: {Fields: map[string]*structpb.Value{constant.GieSubsetFilterKey: structpb.NewStringValue(endpoint)}},
+			}}}
+			decodeID := "d"
+			clients := map[string]*mockInstanceClient{
+				"d": newMockInstanceClient("http://"+endpoint, nil),
+				"p": newMockInstanceClient("http://"+prefillEndpoint, nil),
+			}
+			mgr := &mockInstanceManager{
+				pickRandomAvailable: func(role string, subset []string) string {
+					if role == constant.Prefill {
+						require.Equal(t, constant.PDEPPMode, mode)
+						require.Nil(t, subset)
+						return "p"
+					}
+					require.Equal(t, constant.Decode, role)
+					require.Equal(t, []string{endpoint}, subset)
+					return decodeID
+				},
+				getInstanceClient: func(id string) (instanceclient.InstanceClient, error) {
+					if client, ok := clients[id]; ok {
+						return client, nil
+					}
+					return nil, fmt.Errorf("instance %q is unavailable", id)
+				},
+			}
+			ctx := NewPipelineContext(src, &PipelineInfer{Cfg: &config.ServerConfig{InferMode: mode}, InstanceMgr: mgr})
+			msg := health.NewInferMsg(false, "", "", "")
+			ctx.RequestContext.InferMsg = msg
+			prefill := &SchedulePhase{BasePhase: NewBasePhase("Schedule", "Prefill"), targetInstanceType: constant.Prefill}
+			decode := &SchedulePhase{BasePhase: NewBasePhase("Schedule", "Decode"), targetInstanceType: constant.Decode}
+			if mode == constant.PDEPPMode {
+				require.Nil(t, prefill.ExecutePhase(ctx))
+				require.Equal(t, "p", msg.GetInstance(constant.Prefill))
+			}
+			require.Nil(t, decode.ExecutePhase(ctx))
+			require.Equal(t, "d", msg.GetInstance(constant.Decode))
+			report := NewEPPReportPhase()
+			require.NoError(t, report.Init(&commoninfer.PhaseConfig{}))
+			require.Nil(t, report.ExecutePhase(ctx))
+			require.Len(t, stream.sent, 1)
+			headers := stream.sent[0].GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders()
+			headerValues := make(map[string]string, len(headers))
+			for _, item := range headers {
+				headerValues[item.GetHeader().GetKey()] = string(item.GetHeader().GetRawValue())
+			}
+			expected := map[string]string{constant.GieDestinationEndpointKey: endpoint}
+			if mode == constant.PDEPPMode {
+				expected[constant.GiePrefillerHostPortKey] = prefillEndpoint
+			}
+			require.Equal(t, expected, headerValues)
+			metadata := stream.sent[0].GetDynamicMetadata().GetFields()[constant.GieMetadataNamespace].GetStructValue()
+			require.Equal(t, endpoint, metadata.GetFields()[constant.GieDestinationEndpointKey].GetStringValue())
+			decodeID = ""
+			require.Equal(t, 503, decode.ExecutePhase(ctx).MaErr.Status)
+			src.HasBody = true
+			require.False(t, ctx.shouldScheduleRandomly())
+			delete(clients, "d")
+			for _, hasBody := range []bool{true, false} {
+				src.HasBody = hasBody
+				reportErr := report.ExecutePhase(ctx)
+				require.NotNil(t, reportErr)
+				require.Equal(t, http.StatusServiceUnavailable, reportErr.MaErr.Status)
+				require.Len(t, stream.sent, 1, "failed report must not send a success response")
+			}
+		})
+	}
 }

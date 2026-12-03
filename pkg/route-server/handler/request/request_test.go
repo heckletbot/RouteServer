@@ -24,9 +24,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"route-server/pkg/common/utils"
 	"route-server/pkg/route-server/metrics"
+
+	"github.com/stretchr/testify/assert"
 
 	"route-server/pkg/common/constant"
 	"route-server/pkg/common/openai"
@@ -517,7 +518,7 @@ func TestParseMaxTokens(t *testing.T) {
 			}
 			httpRequest.Header.Set("Content-Type", "application/json")
 
-			_, err := NewBasicRequestImplForPipeline(httpRequest)
+			_, err := NewBasicRequestImplForPipeline(httpRequest, false)
 			if tc.expectError {
 				assert.Error(t, err, "expected error but got nil")
 			} else {

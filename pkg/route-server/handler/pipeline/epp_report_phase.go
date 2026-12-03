@@ -111,7 +111,7 @@ func (p *EPPReportPhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 		if err != nil {
 			logger.Log().Warnf("failed to get instance client for [%s] (%s): %v",
 				m.InstanceType, instanceId, err)
-			continue
+			return errs.NewRSMaError(errs.ServiceUnavailableErr.BuildArgs(m.InstanceType, "selected endpoint is no longer available"), p.StageName())
 		}
 
 		// The protocol mandates "<ip:port>", the client exposes an "http://ip:port" URL.

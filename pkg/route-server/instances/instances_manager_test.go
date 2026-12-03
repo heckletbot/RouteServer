@@ -1946,6 +1946,18 @@ func TestInstanceManager_GetInstanceIDsByEndpoints(t *testing.T) {
 	assert.Empty(t, m.GetInstanceIDsByEndpoints(constant.Decode, nil))
 }
 
+func TestPickRandomAvailable(t *testing.T) {
+	manager := &InstanceManager{available: map[string]map[string]*client.Instance{
+		constant.Decode:  {"d1": {IP: "10.0.0.1", Port: 8000}, "d2": {IP: "10.0.0.2", Port: 8000}, "removed": nil},
+		constant.Prefill: {"p": {IP: "10.0.0.3", Port: 8000}},
+	}}
+	assert.Contains(t, []string{"d1", "d2"}, manager.PickRandomAvailable(constant.Decode, nil))
+	assert.Equal(t, "d2", manager.PickRandomAvailable(constant.Decode, []string{"10.0.0.2:8000", "10.0.0.3:8000"}))
+	assert.Empty(t, manager.PickRandomAvailable(constant.Decode, []string{}))
+	assert.Empty(t, manager.PickRandomAvailable(constant.Decode, []string{"10.0.0.9:8000"}))
+	assert.Empty(t, manager.PickRandomAvailable(constant.Encode, nil))
+}
+
 // TestInstanceManager_GetHealthStatsUpdater test GetHealthStatsUpdater
 func TestInstanceManager_GetHealthStatsUpdater(t *testing.T) {
 	healthCache := NewInstanceHealthCache(nil, newTestHealthCheckConfig())

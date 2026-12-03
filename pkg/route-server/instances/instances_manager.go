@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -72,6 +73,7 @@ type Manager interface {
 		clusterService cluster.ClusterService, pdBlacklistManager *health.PDLinkBlacklistManager)
 	GetInstanceClient(id string) (instanceclient.InstanceClient, error)
 	GetInstanceIDsByEndpoints(role string, endpoints []string) []string
+	PickRandomAvailable(role string, endpoints []string) string
 	Stop()
 	GetAllInstance() []*config.Route
 	SnapshotUnhealthyInstances()
@@ -173,13 +175,7 @@ func (m *InstanceManager) GetInstanceIDsByEndpoints(role string, endpoints []str
 		return ids
 	}
 
-	wanted := make(map[string]struct{}, len(endpoints))
-	for _, ep := range endpoints {
-		if ep != "" {
-			wanted[ep] = struct{}{}
-		}
-	}
-
+	wanted := utils.SliceToMap(endpoints)
 	m.routeMapMutex.RLock()
 	defer m.routeMapMutex.RUnlock()
 	for id, inst := range m.available[role] {
@@ -191,6 +187,30 @@ func (m *InstanceManager) GetInstanceIDsByEndpoints(role string, endpoints []str
 		}
 	}
 	return ids
+}
+
+// PickRandomAvailable selects uniformly among available role instances. A nil
+// subset is unrestricted, while an explicitly empty subset has no candidates.
+func (m *InstanceManager) PickRandomAvailable(role string, endpoints []string) string {
+	var ids []string
+	if endpoints != nil {
+		ids = m.GetInstanceIDsByEndpoints(role, endpoints)
+	} else {
+		m.routeMapMutex.RLock()
+		instances := m.available[role]
+		ids = make([]string, 0, len(instances))
+		for id, inst := range instances {
+			if inst != nil {
+				ids = append(ids, id)
+			}
+		}
+		m.routeMapMutex.RUnlock()
+	}
+
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[rand.IntN(len(ids))]
 }
 
 func (m *InstanceManager) GetAvailable() map[string]map[string]*client.Instance {

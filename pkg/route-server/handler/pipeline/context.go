@@ -135,6 +135,13 @@ func NewPipelineContext(src RequestSource, infer *PipelineInfer) *PipelineContex
 	}
 }
 
+func (ctx *PipelineContext) shouldScheduleRandomly() bool {
+	// infer request without body will be dispatched randomly
+	src, ok := ctx.ReqSource.(*GrpcRequestSource)
+	flag := ok && !src.HasBody
+	return flag
+}
+
 func (ctx *PipelineContext) RequestId() string {
 	reqCtx := ctx.RequestContext
 	if reqCtx.ServingRequestId == "" {
