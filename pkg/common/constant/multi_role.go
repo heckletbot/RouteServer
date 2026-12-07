@@ -67,6 +67,7 @@ var ValidInferModeMap = map[string]interface{}{
 	MetaServerMode:   nil,
 	MetaServerMMMode: nil,
 	PDEPPMode:        nil,
+	PDSidecarMode:    nil,
 	HybridEPPMode:    nil,
 }
 

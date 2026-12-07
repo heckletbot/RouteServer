@@ -31,6 +31,7 @@ ETCD_ENDPOINTS=${ETCD_ENDPOINTS}
 SHOW_STD_OUTPUT="false"
 INFER_MODE="PD"
 INFER_MODULE_VERSION="pipeline"
+SIDECAR_DECODE_ENDPOINT=""
 MODE="singleton"
 READINESS_CFG=""
 REUSE_PREFILLED_TOKENS="false"
@@ -85,7 +86,8 @@ RS_INSTALL_DIR/<rs_name>/${PACKAGE_DIR}/log/route-server.log, must give full rea
   echo "  --show-std-output show route-server process stdout and stderr, takes true if shows (default: false)"
   echo "  --mode set the cluster mode of the route server (singleton/etcd/k8s-configmap) (default: singleton)"
   echo "  --cluster-namespace namespace for cluster mode, defaults to POD_NAMESPACE env in k8s-configmap mode (default: "")"
-  echo "  --infer-mode infer deploy mode (PD/PD-AM/EPD/Hybrid/Layerwise-CDCP/Layerwise-CPCD/VA-PD) (default: PD)"
+  echo "  --infer-mode infer deploy mode (PD/PD-AM/EPD/Hybrid/Layerwise-CDCP/Layerwise-CPCD/VA-PD/PD-EPP/Hybrid-EPP/PD-Sidecar) (default: PD)"
+  echo "  --sidecar-decode-endpoint local Decode IP:port for PD-Sidecar (default: inherit template)"
   echo "  --infer-module-version infer module version(v0/pipeline) (default: pipeline)"
   echo "  --readiness-cfg readiness config, set the least number of instances for each role, separate with # (default: prefill:1#decode:1)"
   echo "  --reuse-prefilled-tokens enable this flag to reuse prefilled tokens for layerwise mode (default: false)"
@@ -320,14 +322,22 @@ while [[ $# -gt 0 ]]; do
       if [ -n "$2" ] && [[ "$2" != --* ]]; then
           INFER_MODE="$2"
           shift 2
-          if [[ "$INFER_MODE" != "PD" && "$INFER_MODE" != "EPD" && "$INFER_MODE" != "PD-AM" && "$INFER_MODE" != "Hybrid" && "$INFER_MODE" != "Layerwise-CDCP" && "$INFER_MODE" != "Layerwise-CPCD" && "$INFER_MODE" != "VA-PD" && "$INFER_MODE" != "PD-EPP" && "$INFER_MODE" != "Hybrid-EPP" ]]; then
-              echo "Error: --infer-mode must be one of: PD, PD-AM, EPD, Hybrid, Layerwise-CDCP, Layerwise-CPCD, VA-PD, PD-EPP, Hybrid-EPP, got '$INFER_MODE'"
+          if [[ "$INFER_MODE" != "PD" && "$INFER_MODE" != "EPD" && "$INFER_MODE" != "PD-AM" && "$INFER_MODE" != "Hybrid" && "$INFER_MODE" != "Layerwise-CDCP" && "$INFER_MODE" != "Layerwise-CPCD" && "$INFER_MODE" != "VA-PD" && "$INFER_MODE" != "PD-EPP" && "$INFER_MODE" != "Hybrid-EPP" && "$INFER_MODE" != "PD-Sidecar" ]]; then
+              echo "Error: --infer-mode must be one of: PD, PD-AM, EPD, Hybrid, Layerwise-CDCP, Layerwise-CPCD, VA-PD, PD-EPP, Hybrid-EPP, PD-Sidecar, got '$INFER_MODE'"
               exit 1
           fi
       else
           echo "Error: --infer-mode requires an infer-mode arg"
           exit 1
       fi
+      ;;
+  --sidecar-decode-endpoint)
+      if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
+          echo "Error: --sidecar-decode-endpoint requires a local IPv4 address and port"
+          exit 1
+      fi
+      SIDECAR_DECODE_ENDPOINT="$2"
+      shift 2
       ;;
   --infer-module-version)
       if [ -n "$2" ] && [[ "$2" != --* ]]; then
@@ -847,6 +857,7 @@ chmod +x "${DEPLOY_ROOT_PATH}"/config_generator
   --mode "${MODE}" \
   --infer-mode "${INFER_MODE}" \
   --infer-module-version "${INFER_MODULE_VERSION}" \
+  ${SIDECAR_DECODE_ENDPOINT:+--sidecar-decode-endpoint "${SIDECAR_DECODE_ENDPOINT}"} \
   --readiness-cfg "${READINESS_CFG}" \
   --etcd-auto-sync-second "${ETCD_AUTO_SYNC_SECOND}" \
   ${CLUSTER_NAMESPACE:+--cluster-namespace "${CLUSTER_NAMESPACE}"} \

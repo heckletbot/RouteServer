@@ -302,6 +302,14 @@ func NewInference(instanceMgr instances.Manager, schedulerMgr scheduler.Manager,
 		return nil, err
 	}
 
+	if cfg.InferMode == constant.PDSidecarMode {
+		if inferModuleType != constant.InferTypePipeline {
+			return nil, fmt.Errorf("%s requires inference-module-type: pipeline", cfg.InferMode)
+		}
+		if err := cfg.Sidecar.ApplyDefaultsAndValidate(); err != nil {
+			return nil, err
+		}
+	}
 	handlers := make(map[string]utils2.Inference)
 
 	switch inferModuleType {

@@ -561,9 +561,10 @@ func (m *mockInstanceClient) GetEndpoint() string {
 
 type mockInstanceManager struct {
 	instances.Manager
-	client              *mockInstanceClient
-	getInstanceClient   func(id string) (instance_client.InstanceClient, error)
-	pickRandomAvailable func(role string, subset []string) string
+	client                    *mockInstanceClient
+	getInstanceClient         func(id string) (instance_client.InstanceClient, error)
+	pickRandomAvailable       func(role string, subset []string) string
+	getInstanceIDsByEndpoints func(role string, endpoints []string) []string
 }
 
 func (m *mockInstanceManager) GetInstanceClient(id string) (instance_client.InstanceClient, error) {
@@ -575,6 +576,10 @@ func (m *mockInstanceManager) GetInstanceClient(id string) (instance_client.Inst
 
 func (m *mockInstanceManager) PickRandomAvailable(role string, subset []string) string {
 	return m.pickRandomAvailable(role, subset)
+}
+
+func (m *mockInstanceManager) GetInstanceIDsByEndpoints(role string, endpoints []string) []string {
+	return m.getInstanceIDsByEndpoints(role, endpoints)
 }
 
 type mockSchedulerManager struct {

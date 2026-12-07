@@ -122,6 +122,7 @@ type ServerConfig struct {
 	EnableOpsAPIsOnServicePort       bool                  `yaml:"enable-ops-apis-on-service-port"`
 	AnthropicErrorTypeConfigFileName string                `yaml:"anthropic-error-type-config-file-name"`
 	GrpcServer                       *GrpcServerConfig     `yaml:"grpc-server,omitempty"`
+	Sidecar                          SidecarConfig         `yaml:"sidecar,omitempty"`
 }
 
 type GrpcServerConfig struct {

@@ -163,6 +163,9 @@ func (e *MonoRequestPhase) executeRequest(ctx *PipelineContext, instanceId strin
 	subSpanName := handler.BuildSubSpanName(e.SpanName(), trace.RequestSubProcess)
 	e.StartSubSpan(ctx, subSpanName)
 	subRequest := ctx.GetSubRequests(e.SpanName())
+	if ctx.ServerCfg.InferMode == constant.PDSidecarMode {
+		subRequest.Type = e.RelateInstanceType()
+	}
 
 	// rsError and traceErr can be different in some case, hence we need to define traceErr separately
 	var traceErr error
@@ -413,13 +416,15 @@ func PostPrefillProcessResponse(res *http.Response, ctx *PipelineContext, phase 
 }
 
 // CheckKVTransferParams is a configurable post-process func that fails the
-// prefill stage when kv_transfer_params is missing for a streaming chat request.
+// prefill stage when the transfer parameters required by the request are missing.
 func CheckKVTransferParams(res *http.Response, ctx *PipelineContext, phase Phase) (rsError *errs.RSError, details *utils.InstanceFailureDetails) {
-	if ctx.RequestContext.ParsedRequest.KvTransferParams != nil {
+	params := ctx.RequestContext.ParsedRequest.KvTransferParams
+	sidecar := ctx.ServerCfg.InferMode == constant.PDSidecarMode
+	if params != nil && (!sidecar || len(params) > 0) {
 		return nil, nil
 	}
 	logger.Log().Warnf("prefill res for request [%s] don't contains [%s]", ctx.RequestId(), openai.KvTransferParamsKey)
-	if ctx.RequestContext.ParsedRequest.IsStream() && ctx.IsChat() {
+	if sidecar || (ctx.RequestContext.ParsedRequest.IsStream() && ctx.IsChat()) {
 		return wrapInternalPostResponseFailures(res.StatusCode, phase, fmt.Errorf(" kv transfer params is null"))
 	}
 	return nil, nil

@@ -1,0 +1,47 @@
+infer_modes:
+  - PD-Sidecar
+description: Execute the EPP-selected prefill and local decode.
+pipeline_cfg:
+  api_endpoints:
+    - path: "/v1/chat/completions"
+      methods: [ "POST" ]
+      handler: chat_completions_infer
+    - path: "/v1/completions"
+      methods: [ "POST" ]
+      handler: completions_infer
+    - path: "/v1/messages"
+      methods: [ "POST" ]
+      handler: messages_infer
+  phases:
+    - name: read_routing_headers
+      type: SidecarRouting
+      span_name: read_routing_headers
+    - name: prefill_execute
+      type: Execute
+      span_name: prefill_stage
+      stage_name: Prefill
+      execute_params:
+        instance_type: prefill
+        pre_process_request_funcs:
+          - prefill_prepare_request
+        post_process_funcs:
+          - prefill_post_response
+          - check_kv_transfer_params
+        post_phase_funcs:
+          - regular_post_phase
+      dependsOn:
+        - read_routing_headers
+    - name: decode_execute
+      type: Execute
+      span_name: decode_stage
+      stage_name: Decode
+      execute_params:
+        instance_type: decode
+        pre_process_request_funcs:
+          - decode_prepare_request
+        post_process_funcs:
+          - decode_post_response
+        post_phase_funcs:
+          - complete_post_phase
+      dependsOn:
+        - prefill_execute

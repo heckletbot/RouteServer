@@ -136,6 +136,7 @@ const (
 	MetaServerMode   = "MetaServer-CDCP"
 	MetaServerMMMode = "MetaServer-CPCD"
 	PDEPPMode        = "PD-EPP"
+	PDSidecarMode    = "PD-Sidecar"
 	HybridEPPMode    = "Hybrid-EPP"
 	TextType         = "text"
 

@@ -4,6 +4,12 @@ server:
   name: <name>
   infer-mode: PD
   inference-module-type: v0
+  # Used by PD-Sidecar. Empty header names use the defaults in RouteServer.
+  sidecar:
+    decode-endpoint: "127.0.0.1:8000"
+    # prefill-header: x-prefiller-host-port
+    # decode-header: x-gateway-destination-endpoint
+    # failure-stage-header: x-rs-failed-stage
   v1-stream-writing-enabled: true
   client-write-timeout-ms: 0
   max-request-body-size-mb: 0  # Request body size limit in MB; 0 means no limit

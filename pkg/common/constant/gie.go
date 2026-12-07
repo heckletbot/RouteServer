@@ -28,6 +28,9 @@ const (
 	// endpoint in PD-disaggregated deployments.
 	GiePrefillerHostPortKey = "x-prefiller-host-port"
 
+	// SidecarFailureStageHeader identifies failures before the response starts.
+	SidecarFailureStageHeader = "x-rs-failed-stage"
+
 	// GieMetadataNamespace is the dynamic-metadata namespace Envoy reads the
 	// destination endpoint from. Header and metadata values must be identical
 	// (GIE protocol requirement).

@@ -116,6 +116,9 @@ func (i *InferFailPhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.RSErr
 			}
 		case HttpRequest:
 			if ginCtx := ctx.GinContext(); ginCtx != nil {
+				if ctx.ServerCfg.InferMode == constant.PDSidecarMode && !ginCtx.Writer.Written() {
+					ginCtx.Header(ctx.ServerCfg.Sidecar.FailureStageHeader, ctx.RequestContext.RsErr.ErrorStage)
+				}
 				if ctx.GetRequestCtx().IsStreamResponse {
 					retCode = handler.ProcessStreamRequestError(ginCtx, ctx.RequestContext.RsErr, ctx.GetTracer().Tracer, ctx.FinishReason, ctx.RequestContext.HasDoneWritten)
 				} else {
