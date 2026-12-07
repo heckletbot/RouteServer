@@ -6,7 +6,7 @@
 
 推理服务中，调度器负责将到来的请求分发到合适的工作实例。在 PD 分离架构下，Prefill 和 Decode 两个阶段各自需要将请求调度到对应的实例执行。
 
-本系统支持以下四种调度算法：
+本系统支持以下调度算法：
 
 | 算法名称 | 适用场景 | 核心策略 |
 |---|---|---|
@@ -14,8 +14,7 @@
 | least-total-load | Prefill 侧负载均衡 | 基于负载公式的最小负载优先 |
 | apc | Prefill 侧带 KV Cache 复用的场景 | 前缀缓存感知 + 负载预测 |
 | abc6 | Decode 侧负载均衡 | 状态感知 + 记忆修正 + 过载惩罚 |
-
-弹性路由 coord 不在上表里。它在调度之前决定请求整段留在一个空闲 worker，还是继续走 PD。算法见 [Coord 弹性路由](coord-routing.zh-CN.md)。
+| coord | PD 分离下恰好一侧空闲 | 失衡时由空闲 worker 整段服务 |
 
 ---
 
@@ -186,6 +185,16 @@ WaitingQueue >= 2  or  RunningQueue >= batchsize - 1
 | 参数 | 说明 | 默认值 |
 |---|---|---|
 | max_num_seqs | 实例最大 BatchSize | 16 |
+
+---
+
+## coord
+
+PD 分离下，一侧 worker 全空闲、另一侧全忙时，请求仍会被拆成 prefill 和 decode 两跳。coord 在进入各角色调度之前做一次失衡判断：恰好一侧空闲，且计算长度落在该角色窗口内时，由那个空闲 worker 整段服务。其余情况保持原来的 PD 路径。
+
+适用于已经做了 PD 分离、并且希望在单侧空闲时少走一跳的场景。它不替换 prefill、decode 上配置的 round-robin、apc、abc6 等调度算法。回落 PD 后，仍由那些算法选人。
+
+原理、调度逻辑、配置参数和 YAML 示例见 [Coord 弹性路由](coord-routing.zh-CN.md)。
 
 ---
 
