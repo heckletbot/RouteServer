@@ -194,7 +194,7 @@ PD 分离下，一侧 worker 全空闲、另一侧全忙时，请求仍会被拆
 
 适用于已经做了 PD 分离、并且希望在单侧空闲时少走一跳的场景。它不替换 prefill、decode 上配置的 round-robin、apc、abc6 等调度算法。回落 PD 后，仍由那些算法选人。
 
-原理、调度逻辑、配置参数和 YAML 示例见 [Coord 弹性路由](coord-routing.zh-CN.md)。
+原理、调度逻辑、配置参数和 YAML 文件样例见 [Coord 弹性路由](coord-routing.zh-CN.md)。
 
 ---
 

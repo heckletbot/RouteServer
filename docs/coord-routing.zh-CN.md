@@ -1,16 +1,16 @@
 # Coord 弹性路由
 
-coord 用在 PD 分离上。一侧 worker 全空闲、另一侧全忙时，请求仍会被拆成 prefill 和 decode 两跳。coord 在进入各角色调度之前做一次判断：恰好一侧空闲，且计算长度落在该角色窗口内时，由那个空闲 worker 整段服务。其余情况保持原来的 PD 路径。
+Coord 在 PD 分离的调度流程中增加了一条本地执行路径。常规路径分别为 prefill 和 decode；当一侧至少有一个空闲 worker，另一侧的所有 worker 均处于忙状态，Coord 会检查空闲侧能否独立完成请求。它按各候选 worker 的前缀命中计算实际需要处理的 token 数，从符合该角色长度窗口的候选中选择利用率最低的 worker。取得本地并发名额后，由该 worker 以混部而非 PD 分离形态完成请求；未满足条件时，请求继续走常规 PD 路径。
 
-它不实现 `ScheduleAlgorithm`，也没有 `DispatchRequest`。回落 PD 之后，仍由 pipeline 里原来的 prefill、decode 调度器各自选人。当前只注册了一种策略，名字是 `imbalance`。实现在 `pkg/route-server/scheduler/coord_disaggregation`，入口是 pipeline 的 `CoordRoute` 阶段。
+Coord 由 pipeline 的 CoordRoute 阶段调用，目前仅注册 imbalance 策略，实现在 pkg/route-server/scheduler/coord_disaggregation。它不实现 ScheduleAlgorithm，也不提供 DispatchRequest。本地路由命中后，选中的 worker 无论属于 P 侧还是 D 侧，都由 prefill_execute 发起完整生成，后续 decode_schedule 跳过；走常规 PD 路径时，仍由原有的 prefill 和 decode 调度器分别选择 worker。
 
-字段约束和 pipeline 接线见 [配置说明](config-spec.zh-CN.md) 的 `coord-routing`。
+字段约束和 pipeline 接线见[配置说明](config-spec.zh-CN.md)中的 coord-routing 一节。
 
 ## 1. 原理
 
-PD 分离把每条请求拆成两跳。空闲的那一侧本来可以独立做完整段生成，却仍然只做自己的半段。`imbalance` 只处理这种失衡：一侧有空闲 worker，另一侧全忙。两侧都空闲、两侧都忙，或者空闲一侧的长度对不上窗口，请求继续走 PD。
+在 PD 分离架构中，prefill 和 decode 由各自的 worker 池处理。当一侧仍有空闲 worker、另一侧已全忙时，常规 PD 路径仍需将请求发往繁忙的一侧。imbalance 在这种情况下检查空闲侧的候选 worker：若某个候选的待计算 token 数落在其角色的配置窗口内，可由该 worker 完成 prefill 和 decode。若未形成上述负载失衡，或没有候选满足窗口条件，请求仍走常规 PD 路径。
 
-一次决策读一份 worker 快照，只用状态为可用、角色是 prefill 或 decode 的实例。encode 等其他角色不参与。
+每次决策基于同一份 worker 快照，只纳入状态为可用的 prefill 和 decode 实例。encode 等其他角色不参与判断。
 
 | 快照字段 | 指标 | 用途 |
 |---|---|---|
@@ -20,7 +20,7 @@ PD 分离把每条请求拆成两跳。空闲的那一侧本来可以独立做�
 | `MaxNumSeqs` | 实例静态信息里的 `max_num_seqs` | 只进入利用率。缺失或小于等于 0 时按 1 算 |
 | `UpdatedAt` | 这份快照的更新时间 | 超过 `metrics-stale-seconds` 视为过期 |
 
-一个 worker 同时满足下面几条才算空闲。比较都是「大于阈值才算忙」，等于阈值仍然算空闲。
+仅当下列条件全部满足时，worker 才被判定为空闲。
 
 - 快照未过期。
 - 排队数不超过 `idle-max-waiting`。
@@ -28,17 +28,15 @@ PD 分离把每条请求拆成两跳。空闲的那一侧本来可以独立做�
 - KV 占用不超过 `idle-max-kv-usage`。
 - 该角色窗口打开时，这个 worker 上已经占住的本地名额小于 `*-hybrid-max-inflight`。
 
-推荐配置下，空闲就是排队为 0、在飞为 0、KV 占用不超过 0.50，并且本地名额还没用满。
+默认配置下，空闲就是排队为 0、在飞为 0、KV 占用不超过 0.50，并且本地名额还没用满。
 
-窗口关掉的角色（`*-hybrid-max-input-tokens` 为 0）不看本地名额，只按排队、在飞和 KV 区分忙闲。它的 `*-hybrid-max-inflight` 配成 0 也不会把这一侧算成全忙。关掉的角色仍参加失衡判断，只是自己接不到本地请求。
+角色的 `*-hybrid-max-input-tokens` 设为 0 时，该角色不接收本地路由请求，但仍参与 P/D 两侧的负载判断。此时，worker 的忙闲状态仍根据快照时效、排队请求数、在飞请求数和 KV 占用率判定，不检查本地并发名额。因此，即使 `*-hybrid-max-inflight` 设为 0，也不会因此将该侧判定为全忙。
 
-一侧要算作全忙，必须同时满足：这一侧至少有一个 worker，没有过期快照，并且其中没有空闲 worker。过期的 worker 不算空闲，它所在的那一侧变成未知，不能被当成全忙。某一侧在快照里没有 worker，同样不算全忙。
+只有当一侧至少有一个 worker、所有 worker 的快照均未过期，且没有任何 worker 满足空闲条件时，才将该侧判定为全忙。过期的 worker 不计为空闲；但只要有快照过期，就无法确认该侧全忙。快照中没有任何 worker 的一侧也不判为全忙。
 
-前缀命中只改变每个 worker 拿去对窗口的计算长度。它不参与空闲判断，也不参与利用率比较。Conductor `/query` 成功时，计算长度是 token 数减去该 worker 的总前缀命中。总命中是 Disk，已经包含更快的层，各层不相加。某个 worker 不在命中表里，或者根本没有 query 结果，就按整段 token 数算。请求没有这组 token id 时，长度按 0。
+前缀命中仅用于判断候选 worker 的待计算 token 数是否落在角色窗口内，不影响忙闲判定或利用率排序。若 Conductor 的 `/query` 返回该 worker 的命中结果，则从输入 token 数中扣除 Disk 字段给出的总命中数。Disk 已包含更快缓存层的命中，不再逐层相加。若查询未返回结果，或结果中没有该 worker，则按输入 token 总数计算。若请求缺少用于查询的 token ID，则待计算 token 数记为 0。
 
 ## 2. 调度逻辑
-
-`Router.Route` 的顺序是固定的。前一步给不出本地路由，就返回 PD，并记下原因。
 
 ```mermaid
 flowchart TD
@@ -54,16 +52,16 @@ flowchart TD
     slot -->|是| local["本地路由：整段发给这个 worker"]
 ```
 
-1. 请求体里已经有 `kv_transfer_params` 时，这是 PD 链路内部的一跳，直接走 PD，原因是 `internal_pd_request`。
-2. 按上一节把 prefill、decode 分成空闲和忙。只有两种情况继续：prefill 有空闲 worker 且 decode 全忙，或者 decode 有空闲 worker 且 prefill 全忙。其余情况走 PD，原因是 `no_idle_worker`。这一步还不看 token 长度。
-3. 空闲一侧的每个候选用自己的计算长度对窗口。窗口接受这条长度，需要该角色上限大于 0、长度大于 0，并且长度落在闭区间 `[下限, 上限]`。因此 decode 下限配 0、上限配 1024 时，实际接受的是 `(0, 1024]`。prefill 的推荐区间是 `[32768, 204800]`，两端都包含。没有人落进窗口时走 PD，原因是 `outside_role_window`。
-4. 落在窗口里的 worker 按利用率取最小的一个。利用率是队列负载和 KV 占用的较大值：
+1. 排除 PD 内部请求。若请求体已包含 `kv_transfer_params`，则沿用原有 PD 路径，回落原因为 `internal_pd_request`。
+2. 判断 P/D 两侧是否失衡。只有一侧至少有一个空闲 worker，且对侧 worker 均忙时，才进入下一步。其他情况沿用 PD 路径，回落原因为 `no_idle_worker`。此步骤仅判断负载状态，不检查 token 长度。
+3. 按角色窗口筛选候选。对空闲侧的每个空闲 worker，根据其前缀命中计算待计算 token 数。候选须同时满足三个条件：角色窗口已开启、待计算 token 数大于 `0`，且落在闭区间 `[下限, 上限]` 内。例如，decode 的上下限分别为 `0` 和 `1024` 时，实际接受的范围为 `(0, 1024]`；prefill 的推荐范围为 `[32768, 204800]`，包含两个端点。若无候选满足条件，则沿用 PD 路径，回落原因为 `outside_role_window`。
+4. 按利用率选择 worker。在通过窗口筛选的候选中，选择利用率最低且严格小于 `1` 的 worker。利用率取请求负载与 KV 占用率中的较大值：
 
 $$\mathrm{util} = \max\left(\frac{\mathrm{InFlight} + \mathrm{Pending}}{1 + \mathrm{MaxNumSeqs}},\ \mathrm{KVUsage}\right)$$
 
 `MaxNumSeqs` 小于等于 0 时，分母里的它按 1 计算。比较的初始值是 1，只有利用率严格小于 1 的 worker 会被选中。推荐的空闲阈值下，空闲 worker 的利用率低于 1。利用率相同则留下遍历时先遇到的那个，顺序来自当次快照，算法不做随机。两个 worker 都在窗口里时，前缀命中更多的那个不会因此被选中。
-5. 同一次快照会让随后到达的请求都看中同一个空闲 worker。选出 worker 之后，还要在进程内的占槽表上取一个名额，上限是该角色的 `*-hybrid-max-inflight`。名额不够就走 PD，原因是 `reservation_race`。快照里的在飞数是引擎上报的，占槽数是 RouteServer 已经发出、尚未释放的本地请求。名额在响应写回客户端时释放；请求成功、失败、取消或超时结束时会再释放一次。释放按名额令牌删除，重复释放不会把别的请求的名额放掉。
-6. 占到名额后，worker id 写入本次请求的 prefill 槽位。后面的 `prefill_schedule` 读到槽位里已经有实例，就直接用它，不再调用调度器的 `DispatchRequest`。这里的 prefill 是 pipeline 的槽位名：选中的 worker 即使角色是 decode，也写在这个槽位里，因为整段请求从 `prefill_execute` 发出。请求体按完整生成来准备，这个 worker 把 token 直接返回给客户端。`decode_schedule` 看到本地路由后跳过。回落 PD 时不写实例槽位，`prefill_schedule` 和 `decode_schedule` 照常进入各自调度器的 `DispatchRequest`。
+5. 预留本地并发名额。多个并发请求可能基于同一份快照选中同一个 worker。因此，选定 worker 后，RouteServer 还需在进程内为该请求预留一个名额。每个 worker 的名额上限由其角色的 `*-hybrid-max-inflight` 决定；若预留失败，请求沿用 PD 路径，回落原因为 `reservation_race`。快照中的 `InFlight` 由引擎上报；本地占槽数由 RouteServer 维护，记录已预留但尚未释放的本地请求。名额在向客户端写回响应时释放；请求结束时，无论成功、失败、取消还是超时，都会再次尝试释放。释放按名额令牌执行，重复释放同一令牌不会影响其他请求。
+6. 执行本地生成。预留成功后，将选中的 worker ID 写入请求的 prefill 实例槽位。`prefill_schedule` 直接使用该实例，不再调用 `DispatchRequest`。这里的 prefill 是 pipeline 的槽位名：即使选中的是 decode worker，也写入同一槽位，因为完整生成请求统一由 `prefill_execute` 发出。生成结果通过 pipeline 返回客户端，`decode_schedule` 按 `skip_if_coord_local` 跳过。若请求回落到常规 PD 路径，Coord 不写入实例槽位，`prefill_schedule` 和 `decode_schedule` 仍分别调用各自调度器的 `DispatchRequest`。
 
 | 回落原因 | 含义 |
 |---|---|
@@ -91,22 +89,421 @@ $$\mathrm{util} = \max\left(\frac{\mathrm{InFlight} + \mathrm{Pending}}{1 + \mat
 | p-hybrid-max-input-tokens | prefill 窗口上限，含本数。0 表示 prefill 不参与本地路由，此时下限必须为 0 | 204800 |
 | d-hybrid-max-input-tokens | decode 窗口上限，含本数。0 表示 decode 不参与本地路由，此时下限必须为 0。推荐 1024 时实际接受 `(0, 1024]` | 1024 |
 
-## 4. YAML 文件例子
+## 4. YAML 文件样例
+
+下面两份都是完整文件。服务配置以 `deploy/route-server-template.yaml` 为底，只改了两处：`server.inference-module-type` 改为 `pipeline`，并在 `server` 下写入 `coord-routing`。`coord-routing` 是 `server` 的字段，写在文件顶层不会被读到。pipeline 以 `deploy/pipelines/pd_separate.yaml` 为底，增加 `CoordRoute` 阶段，并让后续阶段顺着 `dependsOn` 到达它。
+
+服务配置：
 
 ```yaml
-coord-routing:
-  strategy: imbalance
-  metrics-stale-seconds: 3
-  idle-max-waiting: 0
-  idle-max-running-p: 0
-  idle-max-running-d: 0
-  idle-max-kv-usage: 0.50
-  p-hybrid-max-inflight: 2
-  d-hybrid-max-inflight: 2
-  p-local-min-input-tokens: 32768
-  d-local-min-input-tokens: 0
-  p-hybrid-max-input-tokens: 204800
-  d-hybrid-max-input-tokens: 1024
+server:
+  addr: <ip>
+  http-port: <port>
+  name: <name>
+  infer-mode: PD
+  inference-module-type: pipeline
+  v1-stream-writing-enabled: true
+  client-write-timeout-ms: 0
+  max-request-body-size-mb: 0  # Request body size limit in MB; 0 means no limit
+  rewrite-request-id: true
+  anthropic-error-type-config-file-name: anthropic_error_type_config.yaml
+  trace:
+    enable-trace-token-log: true
+    type:
+      - log
+    otel-config:
+      jaeger-endpoint:
+      jaeger-service-name: RouteServer
+      span-update-seconds: 5
+      trace-sample-rate: 1.0
+  response-header-blacklist:
+  - header: "Date"
+    prefix-matching: false
+  - header: "Server"
+    prefix-matching: false
+  - header: "X-Pad"
+    prefix-matching: false
+  - header: "X-Accel-"
+    prefix-matching: true
+  rate-limit:
+    max-concurrent-requests: 10000
+    non-reference-apis:
+      enabled: false  # Enable rate limiting for non-reference APIs (default off: no rate limiting)
+      requests-per-minute: 60  # 60 RPM
+      exempt-paths:  # Reference APIs exempt from rate limiting
+        - "/v1/chat/completions"
+        - "/v1/completions"
+        - "/v1/metaserver"
+      cleanup-interval-minutes: 5  # Cleanup expired entries every 5 minutes
+  tls:
+    enable-https: false
+    cert-file:
+    key-file:
+    ca-cert-file:
+    skip-verify: false
+    enable-mtls: true
+  ops-tls:
+    enable-https: false
+    cert-file:
+    key-file:
+    ca-cert-file:
+    skip-verify: false
+    enable-mtls: true
+  enable-ops-apis-on-service-port: true
+  coord-routing:
+    strategy: imbalance
+    metrics-stale-seconds: 3
+    idle-max-waiting: 0
+    idle-max-running-p: 0
+    idle-max-running-d: 0
+    idle-max-kv-usage: 0.50
+    p-hybrid-max-inflight: 2
+    d-hybrid-max-inflight: 2
+    p-local-min-input-tokens: 32768
+    d-local-min-input-tokens: 0
+    p-hybrid-max-input-tokens: 204800
+    d-hybrid-max-input-tokens: 1024
+logger:
+  enabled: true
+  filename: <dir_to_log>/route-server.log
+  max-size: 1024
+  max-age: 15
+  max-backups: 10
+  local-time: true
+  compress: true
+  level: info
+  write-format: text
+http:
+  global-client-en: true
+  request-timeout: 54000
+  max-conns-per-host: 2048
+  max-idle-conns: 40960
+  max-idle-conns-per-host: 1800
+  idle-conn-timeout: 110
+  connection-retry: 3
+  dialer-timeout: 600
+  dialer-keepalive: 5
+  tls:
+    enable-https: false
+    enable-mtls: true
+    cert-file:
+    key-file:
+    ca-cert-file:
+    skip-verify: false
+instance-manager:
+  required-roles:
+    - prefill
+    - decode
+  instance-client-type: vllm
+  health-check-config:
+    event-threshold-interval-ms: 1000
+    probe-infer-request-timeout-ms: 10000
+    rest-health-common-config:
+      interval-ms: 10000
+      health-check-timeout-ms: 10000
+      max-concurrency: 1000
+      batch-size: 1
+    fallback-health-checker:
+      enable: true
+      resume-check-interval-ms: 1000
+      resume-time-ms: 90000
+    available-checkers:
+      rest-health:
+        enable: true
+        fail-on-500-directly: true
+        consecutive-time: 3
+      request-failures:
+        enable: true
+        consecutive-failure: false
+        time-window-ms: 90000
+        max-failures: 3
+        failure-conditions:
+          request-timeout: true
+          status-codes:
+            - 500
+            - 501
+            - 502
+            - 503
+        fake-request:
+          enable: true
+          time-interval-ms: 12000
+          max-fake-request-time: 5
+          failure-threshold: 3
+      link-down-failures:
+        enable: false
+        time-window-ms: 90000
+        max-failures: 3
+      link-blacklist-config:
+        enable: true
+        link-block-threshold: 3
+        entry-gc-interval-ms: 1000
+        link-block-windows-ms: 180000
+        link-block-tag-valid-time-ms: 600000
+        instance-block-ratio: 70
+      hang-checker:
+        enable: true
+        leader-check-interval-ms: 1000
+        worker-hang-tag-valid-time-ms: 10000
+        enable-probe-before-hang-check: true
+        hang-probe-interval-ms: 60000
+        hang-probe-timeout-ms: 10000
+        max-consecutive-invalid-probes: 3
+        hang-message-keywords:
+          - "KV cache load failed"
+        hang-thresholds:
+          - role: encode
+            max-non-active-time-ms: -1
+            skip-non-stream: false
+          - role: prefill
+            max-non-active-time-ms: -1
+            skip-non-stream: false
+          - role: decode
+            max-non-active-time-ms: 60000
+            skip-non-stream: true
+    unavailable-checkers:
+      rest-health:
+        enable: true
+        consecutive-time: 9
+        enable-probe-infer-request: true
+  broadcast-request-whitelist:
+    - path: "/version"
+      methods: ["GET"]
+    - path: "/v1/models"
+      methods: [ "GET" ]
+    - path: "/server_info"
+      methods: [ "GET" ]
+    - path: "/load"
+      methods: [ "GET" ]
+    - path: "/ping"
+      methods: [ "GET","POST" ]
+    - path: "/tokenize"
+      methods: [ "POST" ]
+    - path: "/detokenize"
+      methods: [ "POST" ]
+    - path: "/v1/embeddings"
+      methods: [ "POST" ]
+    - path: "/pooling"
+      methods: [ "POST" ]
+    - path: "/classify"
+      methods: [ "POST" ]
+    - path: "/score"
+      methods: [ "POST" ]
+    - path: "/v1/score"
+      methods: [ "POST" ]
+    - path: "/v1/audio/transcriptions"
+      methods: [ "POST" ]
+    - path: "/rerank"
+      methods: [ "POST" ]
+    - path: "/v1/rerank"
+      methods: [ "POST" ]
+    - path: "/v2/rerank"
+      methods: [ "POST" ]
+    - path: "/reset_prefix_cache"
+      methods: [ "POST" ]
+    - path: "/sleep"
+      methods: [ "POST" ]
+    - path: "/wake_up"
+      methods: [ "POST" ]
+    - path: "/is_sleeping"
+      methods: [ "GET" ]
+    - path: "/invocations"
+      methods: [ "POST" ]
+    - path: "/v1/load_lora_adapter"
+      methods: [ "POST" ]
+    - path: "/v1/unload_lora_adapter"
+      methods: [ "POST" ]
+    - path: "/v1/messages/count_tokens"
+      methods: ["POST"]
+monitor:
+  monitor-client-type: none
+metrics:
+  enable: true
+  duration: 60
+  metrics-collector-config-file-name: metrics_config_vllm_0.11.0.yaml
+  fine-grained-tpot: false
+apc-manager:
+  enable: true
+  strategies:
+    hash:
+      block-size-bytes: 8000 # byte size of one hash block
+      max-blocks: 32 # maximum number of blocks
+      match-threshold: 0.0 # matching ratio threshold, apc scheduling will be performed when greater than this threshold
+
+      # Algorithm common configuration (memory management)
+      max-entries: 32768 # maximum number of entries
+      max-memory-mb: 512 # maximum memory usage
+      cache-ttl-sec: 3600 # timeout duration, unit: seconds
+conductor:
+  enabled: false # enable Mooncake Conductor prefix-hit queries; RouteServer does not register instances
+  base-url: http://127.0.0.1:13333 # absolute http/https URL of the Conductor service
+  request-timeout-ms: 1000 # retained; RouteServer does not call /register or /unregister
+  query-timeout-ms: 100 # timeout of one /query call, kept short because it is on the request path
+  retry-interval-ms: 30000 # retained; RouteServer does not retry registration
+  block-size: 128 # must equal the inference engine's actual KV cache block size
+  register-roles: prefill # retained; RouteServer does not register instances from this list
+  token-source: render # render: POST /v1/chat/completions/render; tokenize: POST /tokenize
+scheduler-manager:
+  system-prompt-length: 100
+  slo-scheduling:
+    slo-enable: false
+    slo-fallback-enable: true
+    slo-group-healthy-threshold: 1
+  schedulers:
+    - instance-role: encode
+      scheduler-name: least-total-load
+      params:
+        verbose: false
+    - instance-role: prefill
+      scheduler-name: apc # use APC scheduling
+      params:
+        default-batch-size: 64 # default batch-size, will be used when prefill instance return invalid batch-size
+        prefix-load-base: 1 # additional base load added when predicting with this request, when set to 0, prefix completely matched predictions will have 0 added to p instance
+    - instance-role: decode
+      scheduler-name: abc6
+      params:
+        metrics-overdue-interval-ms: 100 # metrics overdue interval, when syncing metrics, metrics older than this time will be discarded
+        update-interval-ms: -1 # metrics update interval, needs to be configured after enabling prometheus, default is -1, meaning no metrics update
+        needStats: "vllm:num_requests_running,vllm:num_requests_waiting" # metrics type, needs to be configured after enabling prometheus
+  remote-schedule:
+    enabled: true
+    remote-type: endpoint
+    remote-endpoint: <remote_endpoint>
+    need-content: false
+    timeout-ms: 1000
+    cleanup-interval-ms: 60000
+cluster:
+  type: singleton
+  verbose: true
+  role_candidate: true
+  etcd:
+    etcd-endpoints:
+      - <etcd_endpoint1>
+      - <etcd_endpoint2>
+      - <etcd_endpoint3>
+    dial-timeout-ms: 5000
+    retry-time: 10
+    retry-interval-sec: 5
+    lease-ttl-sec: 3
+    lease-refresh-interval-ms: 1000
+    auto-sync-interval-sec: 10
+    tls:
+      enable-https: false
+      enable-mtls: true
+      cert-file:
+      key-file:
+      ca-cert-file:
+      skip-verify: false
+probe:
+  readiness:
+    prefill: 1
+    decode: 1
+  circuit-breaker:
+    enable: true # whether to enable the circuit breaker function
+    failure-rate-threshold: 0.8 # failure rate threshold, circuit breaker will be triggered when failure rate exceeds this value (0.0-1.0)
+    min-request-count: 10 # minimum request count, only judge whether to trigger circuit breaker when the number of requests in the circuit breaker window reaches this value
+    check-window-sec: 600 # circuit breaker window time, unit: seconds
+
+peer-client:
+  http:
+    request-timeout: 14400
+    max-conns-per-host: 2048
+    max-idle-conns: 40960
+    max-idle-conns-per-host: 1800
+    idle-conn-timeout: 110
+    dialer-timeout: 600
+    dialer-keepalive: 5
+    tls:
+      enable-https: false
+      enable-mtls: true
+      cert-file:
+      key-file:
+      ca-cert-file:
+      skip-verify: false
+  send-with-domain: false
+  domain: leader_domain
 ```
 
-pipeline 里要有 `CoordRoute` 阶段。`prefill_schedule`、`prefill_execute`、`decode_schedule`、`decode_execute` 都要能顺着 `dependsOn` 到达它。`prefill_execute` 使用 `coord_prepare_request`、`coord_post_response`、`coord_post_phase`。`decode_schedule` 的 `skip_policy` 是 `skip_if_coord_local`。少任何一处，启动失败。完整接线见 [配置说明](config-spec.zh-CN.md)。
+pipeline：
+
+```yaml
+infer_modes:
+  - PD
+  - PD-AM
+description: pipeline for fully disaggregated prefill\decode mode with coord local routing.
+pipeline_cfg:
+  api_endpoints:
+    - path: "/v1/chat/completions"
+      methods: [ "POST" ]
+      handler: chat_completions_infer
+    - path: "/v1/completions"
+      methods: [ "POST" ]
+      handler: completions_infer
+    - path: "/v1/messages"
+      methods: [ "POST" ]
+      handler: messages_infer
+  phases:
+    - name: coord_route
+      type: CoordRoute
+      span_name: coord_stage
+      stage_name: Coord
+    - name: prefill_schedule
+      type: Schedule
+      span_name: prefill_stage
+      stage_name: Prefill
+      schedule_params:
+        instance_type: prefill
+        skip_policy: no_skip
+        request_load:
+          - usage
+          - text
+          - bytes
+      dependsOn:
+        - coord_route
+    - name: prefill_execute
+      type: Execute
+      span_name: prefill_stage
+      stage_name: Prefill
+      execute_params:
+        instance_type: prefill
+        pre_process_request_funcs:
+          - coord_prepare_request
+        post_process_funcs:
+          - coord_post_response
+        post_phase_funcs:
+          - coord_post_phase
+      dependsOn:
+        - prefill_schedule
+    - name: decode_schedule
+      type: Schedule
+      span_name: decode_stage
+      stage_name: Decode
+      schedule_params:
+        instance_type: decode
+        skip_policy: skip_if_coord_local
+        request_load:
+          - usage
+          - text
+          - bytes
+      dependsOn:
+        - prefill_execute
+    - name: decode_execute
+      type: Execute
+      span_name: decode_stage
+      stage_name: Decode
+      execute_params:
+        instance_type: decode
+        pre_process_request_funcs:
+          - decode_prepare_request
+        post_process_funcs:
+          - decode_post_response
+        post_phase_funcs:
+          - complete_post_phase
+      dependsOn:
+        - decode_schedule
+  success_phase:
+    name: pd_success
+    type: default_success
+  error_phase:
+    name: pd_failure
+    type: default_fail
+```
