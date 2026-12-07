@@ -15,6 +15,7 @@ RouteServer 是一个面向大语言模型（LLM）服务场景的分布式 Open
   - [EPD 分离](docs/orchestrations/epd-disaggregate.zh-CN.md)：Encode、Prefill 与 Decode 阶段完全分离到不同的 vLLM 实例。
   - [Layerwise CDCP](docs/orchestrations/layerwise-cdcp.zh-CN.md)：采用 vLLM PD 分离部署，其中 Prefill 在预填充过程中会以 layerwise 方式主动将 prompt kv cache 推送到 Decode。参见 [vllm-ascend issue](https://github.com/vllm-project/vllm-ascend/issues/4842)
 - 支持多种面向 LLM 推理的负载均衡与调度算法。参见 [load-balancing](docs/load-balancing.zh-CN.md)
+- PD 分离下的弹性路由：恰好一侧空闲时，请求可以由该侧的一个空闲 worker 整段服务。算法见 [Coord 弹性路由](docs/coord-routing.zh-CN.md)
 - 多粒度故障检测、隔离与自动恢复：在单机与分布式系统中，均通过请求错误类型识别、实例输出 token 性能、主动探针请求等机制收集请求处理信息并感知推理实例故障，实时进行隔离。
 - 提供可观测接口，用于获取集群内的各类运行时状态。
 

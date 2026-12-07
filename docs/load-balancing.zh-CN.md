@@ -15,6 +15,8 @@
 | apc | Prefill 侧带 KV Cache 复用的场景 | 前缀缓存感知 + 负载预测 |
 | abc6 | Decode 侧负载均衡 | 状态感知 + 记忆修正 + 过载惩罚 |
 
+弹性路由 coord 不在上表里。它在调度之前决定请求整段留在一个空闲 worker，还是继续走 PD。算法见 [Coord 弹性路由](coord-routing.zh-CN.md)。
+
 ---
 
 ## round-robin
