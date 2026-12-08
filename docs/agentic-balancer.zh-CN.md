@@ -130,15 +130,7 @@ $$\mathrm{weight} = \frac{\mathrm{priority} + \eta \times \mathrm{waitSeconds}}{
 
 `session-ttl` 在第一个实例初始化全局状态时生效。状态已经存在后，再次初始化不会按另一个实例的值重建；运行中修改这个键，走配置更新。
 
-旧键仍能读，启动时迁移并打警告。新键和旧键同时写时，新键生效。只写了一半，或旧键的值无法迁移，初始化失败。
-
-| 旧键 | 迁移结果 |
-|---|---|
-| `beta-load` 与 `gamma-affinity` | `affinity-weight = gamma / beta`。beta 为 0 且没有显式 `affinity-weight` 时初始化失败 |
-| `aging-factor` 与 `aging-ttl` | `aging-rate = factor / ttl` 的秒数 |
-| `affinity-decay-mid-point` | 对齐到 `affinity-half-life`。只保留衰减到 50% 的时间点 |
-| `affinity-decay-k` | 没有对应项，忽略 |
-| `load-score-threshold`、`decay-strength`、`min-decay-factor`、`cleanup-interval` | 没有对应项，忽略。清理节奏由控制器的 1 秒周期负责 |
+只认上表里的参数。配置里如果还写着已删除的旧键（`beta-load`、`gamma-affinity`、`aging-factor`、`aging-ttl`、`affinity-decay-mid-point`、`affinity-decay-k`、`load-score-threshold`、`decay-strength`、`min-decay-factor`、`cleanup-interval`），初始化失败。删掉这些键，改用上表中的参数。
 
 ## 4. YAML 文件样例
 

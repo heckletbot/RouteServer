@@ -27,7 +27,7 @@ import (
 
 var ErrQueueFull = errors.New("priority queue full")
 
-// DefaultAgingRate keeps the legacy aging-factor=10 / aging-ttl=60s pair: 10 priority per 60s.
+// DefaultAgingRate is 10 priority per 60s.
 const DefaultAgingRate = 10.0 / 60.0
 
 // defaultCapacity applies when the configured admission limit is not positive.
