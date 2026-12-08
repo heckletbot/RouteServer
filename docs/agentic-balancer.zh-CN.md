@@ -111,7 +111,7 @@ $$\mathrm{weight} = \frac{\mathrm{priority} + \eta \times \mathrm{waitSeconds}}{
 
 ## 3. 配置参数
 
-下表是省略该键时的代码默认值。非法值会打警告并退回默认值。`affinity-weight` 和 `aging-rate` 允许写成 0。`overload-util` 必须在 `(0, 1]`，否则用 0.90。`update-interval-ms` 允许负数，负数表示不做周期刷新；实例管理器在各调度器给出的正间隔里取最小的那个。
+下表是省略该键时的代码默认值。写了非法值时初始化失败，进程退出；运行中的配置更新会被拒绝，已经生效的参数保持不变。`affinity-weight` 和 `aging-rate` 允许写成 0。`overload-util` 必须在 `(0, 1]`。`update-interval-ms` 允许负数，负数表示不做周期刷新；实例管理器在各调度器给出的正间隔里取最小的那个。
 
 | 参数 | 说明 | 默认值 |
 |---|---|---|
@@ -130,11 +130,11 @@ $$\mathrm{weight} = \frac{\mathrm{priority} + \eta \times \mathrm{waitSeconds}}{
 
 `session-ttl` 在第一个实例初始化全局状态时生效。状态已经存在后，再次初始化不会按另一个实例的值重建；运行中修改这个键，走配置更新。
 
-旧键仍能读，启动时迁移并打警告。新键和旧键同时写时，新键生效。
+旧键仍能读，启动时迁移并打警告。新键和旧键同时写时，新键生效。只写了一半，或旧键的值无法迁移，初始化失败。
 
 | 旧键 | 迁移结果 |
 |---|---|
-| `beta-load` 与 `gamma-affinity` | `affinity-weight = gamma / beta`。beta 为 0 时无法迁移，须直接写 `affinity-weight` |
+| `beta-load` 与 `gamma-affinity` | `affinity-weight = gamma / beta`。beta 为 0 且没有显式 `affinity-weight` 时初始化失败 |
 | `aging-factor` 与 `aging-ttl` | `aging-rate = factor / ttl` 的秒数 |
 | `affinity-decay-mid-point` | 对齐到 `affinity-half-life`。只保留衰减到 50% 的时间点 |
 | `affinity-decay-k` | 没有对应项，忽略 |

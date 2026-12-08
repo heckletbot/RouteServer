@@ -860,8 +860,12 @@ func TestApplyConfigDegenerateLegacyFailsLoudNotMagic(t *testing.T) {
 	sawInit := false
 	for _, w := range []struct{ b, g string }{{"0", "0.2"}, {"0", "0"}} {
 		s2 := newScheduler()
-		if err := s2.Init(map[string]string{"beta-load": w.b, "gamma-affinity": w.g}); err != nil {
-			t.Fatalf("Init failed: %v", err)
+		err := s2.Init(map[string]string{"beta-load": w.b, "gamma-affinity": w.g})
+		if err == nil {
+			t.Fatalf("degenerate legacy (β=%v γ=%v) must fail init", w.b, w.g)
+		}
+		if s2.running.Load() {
+			t.Errorf("failed init must not mark the scheduler running")
 		}
 		// β=0 regimes have no finite λ and must not fabricate one; default kept.
 		if s2.affinityWeight != s.affinityWeight {
@@ -873,23 +877,43 @@ func TestApplyConfigDegenerateLegacyFailsLoudNotMagic(t *testing.T) {
 	if !sawInit {
 		t.Fatal("test setup error")
 	}
+	// An explicit new key still wins over a non-migratable legacy pair.
+	s3 := newScheduler()
+	if err := s3.Init(map[string]string{"beta-load": "0", "gamma-affinity": "0.2", "affinity-weight": "0.3"}); err != nil {
+		t.Fatalf("explicit affinity-weight must override a non-migratable legacy pair: %v", err)
+	}
+	if s3.affinityWeight != 0.3 {
+		t.Fatalf("expected explicit affinity-weight 0.3, got %v", s3.affinityWeight)
+	}
 }
 
-func TestApplyConfigInvalidOverloadUtilReverts(t *testing.T) {
+func TestApplyConfigInvalidOverloadUtilRejects(t *testing.T) {
 	_, cleanup := setupSM(t)
 	defer cleanup()
 	s := newScheduler()
-	if err := s.Init(map[string]string{"overload-util": "0"}); err != nil {
-		t.Fatalf("Init failed: %v", err)
+	if err := s.Init(map[string]string{"overload-util": "0"}); err == nil {
+		t.Fatal("overload-util=0 must fail init")
+	}
+	if s.running.Load() {
+		t.Fatal("failed init must not start the scheduler")
 	}
 	if s.overloadUtil != 0.90 {
-		t.Errorf("U=0 must revert to default 0.90 (gate divides by U), got %v", s.overloadUtil)
+		t.Errorf("rejected overload-util must not be stored, got %v", s.overloadUtil)
 	}
-	if err := s.UpdateConfig(map[string]string{"overload-util": "1.5"}); err != nil {
-		t.Fatalf("UpdateConfig failed: %v", err)
+	if err := s.Init(nil); err != nil {
+		t.Fatalf("Init defaults: %v", err)
+	}
+	if err := s.UpdateConfig(map[string]string{"overload-util": "1.5"}); err == nil {
+		t.Fatal("overload-util=1.5 must be rejected")
 	}
 	if s.overloadUtil != 0.90 {
-		t.Errorf("U=1.5 out of (0,1] must revert to default, got %v", s.overloadUtil)
+		t.Errorf("rejected update must keep 0.90, got %v", s.overloadUtil)
+	}
+	if err := s.UpdateConfig(map[string]string{"affinity-weight": "0.2", "overload-util": "nope"}); err == nil {
+		t.Fatal("mixed invalid update must be rejected")
+	}
+	if s.affinityWeight != 0.5 || s.overloadUtil != 0.90 {
+		t.Errorf("rejected update must not apply sibling keys, got λ=%v U=%v", s.affinityWeight, s.overloadUtil)
 	}
 }
 
