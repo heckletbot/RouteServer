@@ -6,7 +6,7 @@
 
 推理服务中，调度器负责将到来的请求分发到合适的工作实例。在 PD 分离架构下，Prefill 和 Decode 两个阶段各自需要将请求调度到对应的实例执行。
 
-本系统支持以下四种调度算法：
+本系统支持以下调度算法：
 
 | 算法名称 | 适用场景 | 核心策略 |
 |---|---|---|
@@ -14,6 +14,7 @@
 | least-total-load | Prefill 侧负载均衡 | 基于负载公式的最小负载优先 |
 | apc | Prefill 侧带 KV Cache 复用的场景 | 前缀缓存感知 + 负载预测 |
 | abc6 | Decode 侧负载均衡 | 状态感知 + 记忆修正 + 过载惩罚 |
+| agentic-balancer | 必须带会话 ID 的 Agent 流量 | 会话亲和 + 负载门控 + 过载排队 |
 
 ---
 
@@ -184,6 +185,18 @@ WaitingQueue >= 2  or  RunningQueue >= batchsize - 1
 | 参数 | 说明 | 默认值 |
 |---|---|---|
 | max_num_seqs | 实例最大 BatchSize | 16 |
+
+---
+
+## agentic-balancer
+
+Agentic Balancer 面向多轮 Agent 请求。同一会话的后续请求会优先发给近期处理过该会话的 worker，以便复用已有的 KV 缓存，同时避免把请求集中到负载过高的实例上。
+
+调度器根据本地记录的在途请求数、worker 的排队请求数和 KV 缓存占用率计算利用率。只有利用率低于阈值的 worker 才参与打分，分数综合考虑当前负载和会话亲和度。如果所有 worker 都达到阈值，请求就进入优先级队列。只要队列非空，新请求也先入队，统一按优先级调度。
+
+默认在 prefill 侧启用，也可以通过 `target-role` 指定在 decode 侧启用，替换对应角色原有的 apc 或 abc6。调度失败时回退到 round-robin；客户端取消请求或排队超时则不回退。
+
+原理、调度流程、配置参数和 YAML 示例见 [Agentic Balancer](agentic-balancer.zh-CN.md)。
 
 ---
 

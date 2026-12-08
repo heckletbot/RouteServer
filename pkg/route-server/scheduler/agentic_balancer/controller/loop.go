@@ -27,18 +27,18 @@ import (
 )
 
 type ControllerConfig struct {
-	Interval       time.Duration // tick interval (default 5s)
-	StaleWorkerTTL time.Duration // worker not updated for this long → mark unavailable (default 60s)
+	Interval       time.Duration // tick interval (default 1s)
+	StaleWorkerTTL time.Duration // metrics pull older than this → mark unavailable (default 10s)
 	OverloadUtil   float64       // worker util above this is considered overloaded, used for dequeue capacity (default 0.90)
 	TargetRole     string        // worker role to consider for spare slots (default: prefill)
 }
 
 func (c ControllerConfig) withDefaults() ControllerConfig {
 	if c.Interval <= 0 {
-		c.Interval = 5 * time.Second
+		c.Interval = time.Second
 	}
 	if c.StaleWorkerTTL <= 0 {
-		c.StaleWorkerTTL = 60 * time.Second
+		c.StaleWorkerTTL = 10 * time.Second
 	}
 	if c.OverloadUtil <= 0 || c.OverloadUtil > 1 {
 		c.OverloadUtil = 0.90
@@ -172,8 +172,9 @@ func (c *Controller) cleanupExpiredSessions() {
 	logger.Log().Infof("agentic-balancer controller: cleaned up %d expired sessions", len(expired))
 }
 
-// detectStaleWorkers is a safety net for workers silent beyond StaleWorkerTTL; primary
-// health detection is the framework's UpdateCluster callback.
+// detectStaleWorkers marks a worker unavailable when its last successful metrics
+// pull is older than StaleWorkerTTL. UpdatedAt is the local time of that pull.
+// Primary health detection remains the framework's UpdateCluster callback.
 func (c *Controller) detectStaleWorkers() {
 	now := time.Now()
 	staleTTL := c.cfg.StaleWorkerTTL
