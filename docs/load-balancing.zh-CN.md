@@ -14,7 +14,7 @@
 | least-total-load | Prefill 侧负载均衡 | 基于负载公式的最小负载优先 |
 | apc | Prefill 侧带 KV Cache 复用的场景 | 前缀缓存感知 + 负载预测 |
 | abc6 | Decode 侧负载均衡 | 状态感知 + 记忆修正 + 过载惩罚 |
-| agentic-balancer | Agent 流量的角色调度 | 会话亲和 + 负载门控 + 过载排队 |
+| agentic-balancer | 必须带会话 ID 的 Agent 流量 | 会话亲和 + 负载门控 + 过载排队 |
 | coord | PD 分离下恰好一侧空闲 | 失衡时由空闲 worker 整段服务 |
 
 ---
@@ -203,7 +203,7 @@ PD 分离下，一侧 worker 全空闲、另一侧全忙时，请求仍会被拆
 
 面向多轮 agent 流量的调度器。它用本地在飞预留、排队数和 KV 占用计算利用率，只在利用率低于阈值的 worker 里打分；分数由负载和会话历史亲和度组成。全部 worker 都达到阈值时请求进入优先级队列。队列非空时，新请求也进入队列。
 
-适用于希望同一会话回到最近用过的 worker，并且过载时排队的场景。默认挂在 prefill 上，通过 `target-role` 也可以挂在 decode 上。它替换该角色上原来的 apc 或 abc6。普通调度失败回退 round-robin；客户端取消和排队等待超时不回退。
+适用于必须带会话 ID 的 Agent 流量：同一会话回到最近用过的 worker，过载时排队。没有会话 ID 时亲和度为 0，只剩负载打分。默认挂在 prefill 上，通过 `target-role` 也可以挂在 decode 上。它替换该角色上原来的 apc 或 abc6。普通调度失败回退 round-robin；客户端取消和排队等待超时不回退。
 
 原理、调度逻辑、配置参数和 YAML 文件样例见 [Agentic Balancer](agentic-balancer.zh-CN.md)。
 
