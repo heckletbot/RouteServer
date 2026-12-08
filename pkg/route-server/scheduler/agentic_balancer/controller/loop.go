@@ -28,7 +28,7 @@ import (
 
 type ControllerConfig struct {
 	Interval       time.Duration // tick interval (default 1s)
-	StaleWorkerTTL time.Duration // metrics pull older than this → mark unavailable (default 10s)
+	StaleWorkerTTL time.Duration // metrics pull older than this → mark unavailable (default 60s)
 	OverloadUtil   float64       // worker util above this is considered overloaded, used for dequeue capacity (default 0.90)
 	TargetRole     string        // worker role to consider for spare slots (default: prefill)
 }
@@ -38,7 +38,7 @@ func (c ControllerConfig) withDefaults() ControllerConfig {
 		c.Interval = time.Second
 	}
 	if c.StaleWorkerTTL <= 0 {
-		c.StaleWorkerTTL = 10 * time.Second
+		c.StaleWorkerTTL = 60 * time.Second
 	}
 	if c.OverloadUtil <= 0 || c.OverloadUtil > 1 {
 		c.OverloadUtil = 0.90

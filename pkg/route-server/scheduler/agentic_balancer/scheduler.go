@@ -380,7 +380,7 @@ func (s *SessionAwareScheduler) Init(config map[string]string) error {
 	s.pq = queue.NewPriorityQueue(s.maxQueueSize, s.agingRate)
 	s.ctrl = controller.NewController(sm, controller.ControllerConfig{
 		Interval:       time.Second,
-		StaleWorkerTTL: 10 * time.Second,
+		StaleWorkerTTL: 60 * time.Second,
 		OverloadUtil:   s.overloadUtil,
 		TargetRole:     s.targetRole,
 	}, nil, s.pq, s.drainRound)
