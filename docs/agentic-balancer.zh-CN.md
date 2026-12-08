@@ -1,14 +1,12 @@
 # Agentic Balancer
 
-Agentic Balancer 按会话把多轮 agent 请求尽量送回最近用过的 worker。该角色的 worker 都达到负载阈值时，请求进入队列。注册名是 `agentic-balancer`，实现在 `pkg/route-server/scheduler/agentic_balancer`。它实现 `ScheduleAlgorithm`，由该角色调度阶段的 `DispatchRequest` 选人。默认角色是 prefill；把 `target-role` 写成 `decode` 时，同一套逻辑改去选 decode worker。
+Agentic Balancer 面向多轮 Agent 请求，在负载允许的情况下，优先将同一会话的后续请求发给近期处理过该会话的 worker。调度器注册名为 agentic-balancer，实现在 pkg/route-server/scheduler/agentic_balancer。它实现 ScheduleAlgorithm 接口，目标角色的调度阶段通过 DispatchRequest 选择 worker。默认调度 prefill worker；将 target-role 设为 decode 后，同一套策略用于 decode 侧。
 
-每次决策只看目标角色里当前可用的 worker。分数由负载和会话亲和度组成：负载越低分越高；该会话最近用过的 worker 得到亲和加分，加分随这份剩余容量变小，也随会话离开推理后的时间衰减。利用率达到 `overload-util` 的 worker 留在候选外。一个都不低于阈值时，请求进入优先级队列，等控制器在有容量时交出。队列里已经有人时，新请求进入同一条队列，等轮到自己再打分。
+每次调度只考虑目标角色中当前可用、且利用率低于 overload-util 的 worker。评分综合考虑当前负载和会话亲和度：负载越低，基础分越高；近期处理过该会话的 worker 可获得额外加分。worker 的剩余容量越少，或距该会话上次推理结束的时间越长，亲和加分就越小。没有利用率低于阈值的 worker 时，请求进入优先级队列，等待有容量时由控制器放行。目标角色下没有可用 worker 时，返回普通调度错误，由调度管理器回退到 round-robin。队列非空时，新请求也先入队，轮到该请求时再为它选择 worker。
 
-调度器自己声明要采集的指标：`vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`，以及实例静态信息里的 `max_num_seqs`。`vllm:kv_cache_usage_perc` 需要 vLLM 不低于 0.11。指标缺失时，该 worker 的 KV 占用按 0 计算。
+调度器声明需要采集三项运行指标：vllm:num_requests_running、vllm:num_requests_waiting 和 vllm:kv_cache_usage_perc，并读取实例静态配置中的 max_num_seqs。其中，vllm:kv_cache_usage_perc 要求 vLLM 0.11 或更高版本；若某个 worker 缺少该指标，其 KV 缓存占用率按 0 计算。
 
-同一进程、同一角色只配置一个 agentic-balancer。worker 表、会话表和本地在飞表是进程内的一份全局状态，由第一个完成初始化的实例创建。每个调度器实例有自己的队列。同一角色再挂一个实例时，两份队列各自放行，不能互相避让。
-
-参数写在 `scheduler-manager.schedulers[].params`。没写的键使用下表里的默认值。
+同一进程内，每个角色只应配置一个 Agentic Balancer。worker 状态、会话历史和在途请求记录由首个完成初始化的实例创建，并在进程内共享；优先级队列则由各调度器实例独立维护。如果同一角色配置多个实例，它们会各自放行队列中的请求，彼此不会协调。
 
 ## 1. 原理
 
@@ -18,21 +16,23 @@ worker 的利用率取请求压力和 KV 占用的较大值：
 
 $$\mathrm{util} = \max\left(\frac{\mathrm{reserved} + \mathrm{Pending}}{1 + \mathrm{MaxNumSeqs}},\ \mathrm{KVUsage}\right)$$
 
-| 量 | 来源 | 用途 |
+| 变量 | 来源 | 在调度中的用途 |
 |---|---|---|
-| `reserved` | RouteServer 为该 worker 记下的本地在飞数 | 进入利用率。选中请求时加 1，后续请求事件里减 1 |
-| `Pending` | `vllm:num_requests_waiting` | 进入利用率 |
-| `KVUsage` | `vllm:kv_cache_usage_perc` | 进入利用率。缺失时按 0 |
-| `MaxNumSeqs` | 实例静态信息里的 `max_num_seqs` | 只进入分母。缺失或小于等于 0 时按 1 |
-| `InFlight` | `vllm:num_requests_running` | 采集后写在负载查询的描述里。利用率使用上面的 `reserved` |
+| `reserved` | RouteServer 为每个 worker 维护的调度预留数 | 参与利用率计算。请求分配给该 worker 时加 1，释放预留时减 1。 |
+| `Pending` | `vllm:num_requests_waiting` | 参与利用率计算，反映引擎侧的排队请求数。 |
+| `KVUsage` | `vllm:kv_cache_usage_perc` | 参与利用率计算，反映 KV 缓存占用率。指标缺失时按 0 处理。 |
+| `MaxNumSeqs` | 实例静态信息中的 `max_num_seqs` | 用于请求负载项的分母。缺失或小于等于 0 时按 1 处理。 |
+| `InFlight` | `vllm:num_requests_running` | 仅用于负载查询结果的展示。利用率计算使用 `reserved`，不使用 `InFlight`。 |
 
-本地在飞数在 `selectWorker` 提交时写入。`RequestNew` 只把选中的 worker 记进会话历史，不释放这笔计数。除此以外的请求事件会释放计数；释放后控制器被唤醒，队列可以继续交出请求。这笔计数覆盖从选中到下一次请求事件的窗口。生成还在继续时计数已经释放，之后的利用率改看引擎上报的排队数和 KV 占用。
+`selectWorker` 确认分配时，为选中的 worker 增加一笔调度预留。`RequestNew` 只更新会话历史，不释放预留；收到其他请求事件时，调度器释放该预留，并唤醒队列控制器，重新检查是否可以放行请求。
 
-利用率严格小于 `overload-util` 的 worker 才参与打分。等于阈值的 worker 不参与。
+`reserved` 只记录从确认分配到释放预留这段时间内的请求。预留释放时，请求可能仍在生成，但此后不再计入 `reserved`。调度器继续根据引擎上报的排队请求数和 KV 缓存占用率评估负载。
+
+只有利用率严格低于 `overload-util` 的 worker 才参与打分。
 
 ### 会话与亲和度
 
-会话标识在请求进入调度之前解析。多个来源给出的 `session_id` 必须相同，冲突则请求在解析阶段失败。来源按下面的顺序收集：
+调度前先解析会话标识。调度器按下表顺序收集各来源提供的 `session_id`。如果多个来源同时提供了会话标识，其值必须一致；否则请求在解析阶段失败。
 
 | 顺序 | 来源 | 说明 |
 |---|---|---|
@@ -43,19 +43,19 @@ $$\mathrm{util} = \max\left(\frac{\mathrm{reserved} + \mathrm{Pending}}{1 + \mat
 | 5 | `X-Correlation-ID` | 仅当服务配置 `enable-correlation-id-as-session-id` 为 true |
 | 6 | 请求体 `session_id` | 父会话取请求体 `parent_session_id` |
 
-标识最长 256 字节，不能含控制字符。`parent_session_id` 会解析并保存在请求上，打分和排队都不用它。没有 `session_id` 时亲和度为 0，请求仍按负载打分。
+会话标识最多为 256 字节，不得包含控制字符。解析出的 `parent_session_id` 随请求保存，不参与打分或排队。未提供 `session_id` 时，会话亲和度为 0，调度器仍按负载为候选 worker 打分。
 
-请求体里的 `priority` 是排队优先级，越大越优先；缺省、负数或超出 int32 时按 0。`output_length` 是预测输出长度，只参与排队权重；缺省时用 `max_tokens`，两者都没有或非法时按 0，排队公式里再按 1 做分母。
+请求体中的 `priority` 决定排队优先级，数值越大，优先级越高。未提供、为负数或超出 `int32` 范围时，按 0 处理。`output_length` 表示预计输出长度，仅用于计算排队权重；未提供时取 `max_tokens`。两者均未提供或取到的值非法时，预计输出长度记为 0；用作排队公式的分母时按 1 计算。
 
-会话有两段相位。新建会话处于 Acting，此时还没有 Acting 起点，亲和衰减系数为 1。一次分发真正开始选 worker 时，若会话处于 Acting，就切到 Reasoning，Acting 起点保持不变。请求离开本地在飞表时，若会话处于 Reasoning，就切回 Acting，并把起点设为当前时间。衰减从最近一次切回 Acting 起算：
+会话有 `Acting` 和 `Reasoning` 两个阶段。新会话处于 `Acting`，尚未记录起始时间，衰减系数为 1。请求开始选择 worker 时，如果会话仍处于 `Acting`，就切换到 `Reasoning`，保留原有的 `Acting` 起始时间。请求从 RouteServer 的本地预留记录中移除时，如果会话处于 `Reasoning`，就切回 `Acting`，并将当前时间记为新的起点。请求在队列中等待时，不改变会话阶段，也不登记调度预留。亲和度从最近一次切回 `Acting` 的时刻开始衰减：
 
 $$\mathrm{decay} = 2^{-\mathrm{elapsed}/H}$$
 
-`H` 是 `affinity-half-life`。起点为空、半衰期小于等于 0，或经历时间小于等于 0 时，衰减系数为 1。排队中的请求还没开始这次分发，不会改相位，也不会把会话标成在飞。
+其中，$\mathrm{elapsed}$ 是距该时刻的时间，$H$ 是 `affinity-half-life`。未记录起点、$H \le 0$ 或 $\mathrm{elapsed} \le 0$ 时，衰减系数取 1。
 
-worker 历史在 `RequestNew` 和 Prefill 成功时更新：目标 worker 移到最前，去掉重复项，长度不超过 `max-worker-history`。下标 0 是最近一次。本次打分用的是决策之前已经写下的历史。最近绑定的 worker 已经不在表里时，控制器清掉该会话的整段历史。
+收到 `RequestNew` 事件或 Prefill 成功时，调度器将目标 worker 移到会话历史的首位，移除重复项，并保留至多 `max-worker-history` 条记录。下标从 0 开始，0 对应最近一次使用的 worker。本次打分使用决策前已有的历史。如果最近绑定的 worker 已不在 worker 表中，控制器会清空该会话的 worker 历史。
 
-亲和度只看历史位置和衰减。不在历史里为 0：
+worker 在会话历史中的位置越靠前，亲和度越高，不在会话历史中的 worker，亲和度为 0。设其历史下标为 $\mathrm{idx}$，则亲和度为：
 
 $$\mathrm{aff} = 0.5^{\mathrm{idx}} \times \mathrm{decay}$$
 
@@ -90,51 +90,58 @@ flowchart TD
     wait --> timeout["超过 dispatch-timeout：不回退"]
 ```
 
-1. 取目标角色的可用 worker，去掉黑名单中的实例。一个可用 worker 都没有时返回错误。这是普通错误，调度管理器改走该角色的 round-robin。
-2. 队列里已经有请求时，新请求进入队列。阈值以下的空位留给已在排队的请求。
-3. 队列为空时当场打分。有 worker 低于 `overload-util` 就占一个本地在飞名额并返回它的 ID。全部不低于阈值时，同一次加锁里转入队列。
-4. 入队时若已达到 `max-queue-size`，先尝试按队列顺序交出一条已在排队的请求，腾出一个位置后再放入新请求。交出失败则新请求被拒绝，返回队列已满，随后回退 round-robin。已经在队列里的请求保留。
-5. 入队的请求等待控制器或下一次腾位把它交出。等待期间客户端取消，返回取消错误。超过 `dispatch-timeout`，返回超时错误。调度器关闭时返回强制取消。这三类错误不回退到 round-robin，避免已经放弃的请求被再派一次。超时正好和交出撞在一起、且客户端还没取消时，采用已经选好的 worker。
-6. 控制器在入队、集群状态更新、释放本地在飞，以及影响容量的配置变更时被唤醒，另外每 1 秒做一次定时检查。每一轮按队列顺序尝试，直到交出一条，或每条都试过一次。容量不够的条目放回队列，等待时间继续累计。真正的分发失败才重置等待时间。一轮只交出一条；定时检查会连续做多轮，直到队列空或这一轮交不出人为止。控制器的选主回调目前固定为真，本进程的调度器在运行就会排空自己的队列。
+1. **筛选可用实例。** 获取目标角色下可用的 worker，并排除黑名单中的实例。筛选后没有可用实例时，返回普通调度错误，由调度管理器回退到该角色的 `round-robin`。
 
-队列顺序用有效权重，权重大的先交出。权重相同则先入队的在前：
+2. **检查队列。** 队列非空时，新请求直接入队，已有排队请求优先使用利用率低于阈值的 worker。
 
-$$\mathrm{weight} = \frac{\mathrm{priority} + \eta \times \mathrm{waitSeconds}}{\max(\mathrm{outputLen},\ 1)}$$
+3. **尝试直接分发。** 队列为空时，对利用率低于 `overload-util` 的 worker 打分。选中实例后，为该请求登记一笔调度预留，并返回 worker ID。若所有实例的利用率均达到或超过阈值，则在同一临界区内将请求转入队列。
 
-`η` 是 `aging-rate`。`η` 为 0 时不做等待提权。输出越长，同样优先级下排名越靠后。黑名单在交出时再滤一次。若这条请求的黑名单盖住了当前全部候选，它被放回队列，等待时间不重置，直到超时或出现可用 worker。
+4. **处理队列已满。** 队列达到 `max-queue-size` 时，先按队列顺序尝试分发一条已排队的请求，腾出位置后再接纳新请求。若未能腾出位置，调度器返回队列已满错误，由调度管理器将新请求回退到 `round-robin`。已有排队请求保留在队列中。
 
-定时检查还做三件事，间隔 1 秒、指标静默阈值 10 秒，这两个时间不是配置项：
+5. **等待分发。** 入队后，请求由控制器分发，也可能在后续请求触发队列腾位时被分发。等待期间，客户端取消、超过 `dispatch-timeout` 或调度器关闭时，分别返回取消、超时或强制取消错误。这三类错误均不触发 `round-robin` 回退。如果等待超时与分发成功同时发生，且客户端尚未取消，则使用已选中的 worker。
 
-- 删除超过 `session-ttl` 没有再被触达的会话，并清掉这些会话的本地在飞记录。
-- 把超过 10 秒没有成功拉取到指标的可用 worker 标为不可用。这里的时间是 RouteServer 上次成功请求该 worker `/metrics` 的本地时间，不是引擎自己打在指标上的时间。实例是否可用仍主要由实例管理器的集群更新决定。
-- 最近绑定的 worker 已经不在表里时，清掉该会话的 worker 历史。
+6. **推进队列。** 请求入队、集群状态更新、调度预留释放或影响容量的配置变更，都会唤醒控制器；此外，控制器每隔 1 秒检查一次队列。每轮按队列顺序尝试，各请求至多检查一次，成功分发一条即结束本轮。因容量不足未能分发的请求放回队列，等待时间继续累计；只有实际分发失败才重置等待时间。定时检查可连续执行多轮，直到队列为空，或某一轮未能分发任何请求。当前选主回调固定返回 `true`，各进程中的控制器独立处理各自的队列。
+
+队列按有效权重从高到低排列；权重相同时，先入队的请求优先分发。
+
+$$
+\mathrm{weight} =
+\frac{\mathrm{priority} + \eta \times \mathrm{waitSeconds}}
+     {\max(\mathrm{outputLen}, 1)}
+$$
+
+其中，$\eta$ 对应 `aging-rate`，控制请求权重随等待时间增长的速度。设为 0 时，等待时间不影响权重。优先级和等待时间相同时，预计输出越长，权重通常越低。分发时，调度器重新按该请求的黑名单筛选候选 worker。如果所有候选都被排除，请求放回队列，已累计的等待时间不清零。请求继续等待，直到出现符合条件的 worker 或等待超时。控制器每隔 1 秒执行一次定时检查，除推进队列外，还会：
+
+- 删除超过 `session-ttl` 未被访问的会话，并清除这些会话对应的调度预留记录。
+- 将超过 10 秒没有成功拉取到指标的可用 worker 标记为不可用。这里的时间是 RouteServer 上次成功请求该 worker `/metrics` 的本地时间，不是引擎打在指标上的时间。worker 是否可用仍主要由实例管理器根据集群状态更新。
+- 如果会话最近绑定的 worker 已不在 worker 表中，清空该会话的 worker 历史。
+
+检查间隔和指标静默阈值均为固定值，不可配置。
 
 ## 3. 配置参数
 
-下表是省略该键时的代码默认值。写了非法值时初始化失败，进程退出；运行中的配置更新会被拒绝，已经生效的参数保持不变。`affinity-weight` 和 `aging-rate` 允许写成 0。`overload-util` 必须在 `(0, 1]`。`update-interval-ms` 允许负数，负数表示不做周期刷新；实例管理器在各调度器给出的正间隔里取最小的那个。
+下表列出未配置时使用的默认值。写了非法值时初始化失败，进程退出；运行中的配置更新会被拒绝，已经生效的参数保持不变。配置里如果还写着已删除的旧键，初始化同样失败。
 
 | 参数 | 说明 | 默认值 |
 |---|---|---|
-| target-role | 参与打分的 worker 角色 | prefill |
-| affinity-weight | 公式里的 λ。0 表示只比利用率 | 0.5 |
-| overload-util | 公式里的 U，也是单 worker 的准入阈值 | 0.90 |
-| affinity-half-life | 亲和半衰期 H，Go duration | 30s |
-| max-queue-size | 队列准入上限。缩容后已在队列里的请求保留，只拒绝新请求 | 1000 |
-| aging-rate | 公式里的 η，单位是优先级每秒。0 表示不提权 | 10/60 |
-| dispatch-timeout | 入队后的最长等待，Go duration | 30s |
-| max-worker-history | 每个会话保留的 worker 历史长度 | 4 |
-| session-ttl | 会话上次被触达后的保留时间，Go duration | 30m |
-| update-interval-ms | 向实例管理器要求的指标刷新间隔 | 1000 |
+| `target-role` | 调度目标角色，可选 `prefill` 或 `decode`。 | `prefill` |
+| `affinity-weight` | 会话亲和度权重，对应评分公式中的 $\lambda$。设为 `0` 时，仅按利用率打分。 | `0.5` |
+| `overload-util` | 单个 worker 的利用率阈值，对应公式中的 $U$。取值范围为 `(0, 1]`，只有利用率严格低于该值的 worker 才参与打分。 | `0.90` |
+| `affinity-half-life` | 会话亲和度的半衰期，对应公式中的 $H$，使用 Go duration 格式。 | `30s` |
+| `max-queue-size` | 允许入队的请求数量上限。调低上限不会移除已排队的请求；队列达到上限时，新请求需等队列腾出位置后才能入队。 | `1000` |
+| `aging-rate` | 等待提权速率，对应排队公式中的 $\eta$，表示每等待一秒增加的优先级分值。设为 `0` 时，等待时间不增加优先级。 | `10/60` |
+| `dispatch-timeout` | 请求入队后的最长等待时间，使用 Go duration 格式。 | `30s` |
+| `max-worker-history` | 每个会话最多保留的历史 worker 数。 | `4` |
+| `session-ttl` | 会话自最近一次被访问起的保留时间，使用 Go duration 格式。 | `30m` |
+| `update-interval-ms` | 调度器向实例管理器请求的指标刷新间隔，单位为毫秒。负数表示该调度器不要求周期刷新。实例管理器取各调度器上报的最小正间隔。 | `1000` |
 
-服务配置 `server.enable-correlation-id-as-session-id` 默认 false。打开后，`X-Correlation-ID` 才作为 `session_id` 的一个来源。
+`server.enable-correlation-id-as-session-id` 默认为 `false`。启用后，`X-Correlation-ID` 才会参与 `session_id` 解析。
 
-`session-ttl` 在第一个实例初始化全局状态时生效。状态已经存在后，再次初始化不会按另一个实例的值重建；运行中修改这个键，走配置更新。
-
-只认上表里的参数。配置里如果还写着已删除的旧键（`beta-load`、`gamma-affinity`、`aging-factor`、`aging-ttl`、`affinity-decay-mid-point`、`affinity-decay-k`、`load-score-threshold`、`decay-strength`、`min-decay-factor`、`cleanup-interval`），初始化失败。删掉这些键，改用上表中的参数。
+进程内共享状态首次创建时，使用负责初始化的实例所配置的 `session-ttl`。后续实例初始化时复用该状态，不会覆盖这个值。运行期间修改 `session-ttl`，通过配置更新流程生效。
 
 ## 4. YAML 文件样例
 
-下面是一份完整的服务配置，以 `deploy/route-server-template.yaml` 为底，改了两处：`server` 下写上 `enable-correlation-id-as-session-id`，并把 prefill 的 `scheduler-name` 换成 `agentic-balancer`，带上当前这组参数。encode 仍是 least-total-load，decode 仍是 abc6。这个调度器挂在已有的角色调度阶段上，pipeline 文件不用改。
+下面是一份完整的服务配置，以 `deploy/route-server-template.yaml` 为底，改了三处：`server` 下写上 `enable-correlation-id-as-session-id`，把 prefill 的 `scheduler-name` 换成 `agentic-balancer` 并带上当前这组参数，再把 `monitor-client-type` 改成 `prometheus`。模板里的 `none` 不会向 worker 拉取 `/metrics`，`Pending` 和 KV 占用会一直是 0。白名单用 `deploy/prometheus-template.yaml`，里面已经列了上面三项 vLLM 指标。`prometheus-config-path` 按进程工作目录打开，不会自动拼到配置文件所在目录，路径里也不能带 `..`。`metrics-collector-config-file-name` 是 RouteServer 自己导出指标用的另一份文件，字段不一样，不能拿来当这个白名单。encode 仍是 least-total-load，decode 仍是 abc6。这个调度器挂在已有的角色调度阶段上，pipeline 文件不用改。样例里的时长和数字都能被解析成字符串参数：`30s`、`30m` 保持原样，`overload-util: 0.90` 读成 `0.9`。
 
 ```yaml
 server:
@@ -344,7 +351,9 @@ instance-manager:
     - path: "/v1/messages/count_tokens"
       methods: ["POST"]
 monitor:
-  monitor-client-type: none
+  monitor-client-type: prometheus
+  prometheus:
+    prometheus-config-path: <path_to>/prometheus-template.yaml # opened from the process working directory; must not contain ..
 metrics:
   enable: true
   duration: 60
