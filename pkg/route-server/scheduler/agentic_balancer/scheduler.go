@@ -22,6 +22,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,11 +116,11 @@ func NewSessionAwareScheduler() (scheduler.ScheduleAlgorithm, error) {
 	return &SessionAwareScheduler{
 		name:             "agentic-balancer",
 		targetRole:       constant.Prefill,
-		affinityWeight:   0.5,              // λ = legacy γ/β = 0.2/0.4
-		overloadUtil:     0.9,              // U: single threshold for admission and gate
-		affinityHalfLife: 30 * time.Second, // H = legacy affinity-decay-mid-point 30.0s
+		affinityWeight:   0.5,
+		overloadUtil:     0.9, // U: single threshold for admission and gate
+		affinityHalfLife: 30 * time.Second,
 		maxQueueSize:     1000,
-		agingRate:        queue.DefaultAgingRate, // η = legacy 10.0/60s ≈ 0.167 priority/s
+		agingRate:        queue.DefaultAgingRate, // 10 priority per 60s
 		dispatchTimeout:  30 * time.Second,
 		maxWorkerHistory: 4,
 		sessionTTL:       30 * time.Minute,
@@ -127,170 +128,142 @@ func NewSessionAwareScheduler() (scheduler.ScheduleAlgorithm, error) {
 	}, nil
 }
 
-// applyConfig parses the scheduler config for Init and UpdateConfig. Deprecated
-// pairs are migrated before the new keys are read, so an explicitly configured
-// new key always wins over a migrated value.
-func (s *SessionAwareScheduler) applyConfig(config map[string]string) {
-	s.migrateLegacyBetaGamma(config)
-	s.migrateLegacyAging(config)
+// applyConfig parses the scheduler config for Init and UpdateConfig. A missing
+// key keeps the current value, which is the constructor default on first Init.
+// An explicit illegal value, including a removed key, returns an error and
+// leaves every field unchanged, so startup fails instead of silently falling back.
+func (s *SessionAwareScheduler) applyConfig(config map[string]string) error {
+	if err := rejectRetiredKeys(config); err != nil {
+		return err
+	}
+	affinityWeight, err := parseFloatConfigAllowZero(config, "affinity-weight", s.affinityWeight, 0.5)
+	if err != nil {
+		return err
+	}
+	halfLife, err := parseDurationConfig(config, "affinity-half-life", s.affinityHalfLife, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	knobs, err := parseSchedulingKnobs(config, schedulingKnobs{
+		maxQueueSize:     s.maxQueueSize,
+		overloadUtil:     s.overloadUtil,
+		agingRate:        s.agingRate,
+		dispatchTimeout:  s.dispatchTimeout,
+		maxWorkerHistory: s.maxWorkerHistory,
+		sessionTTL:       s.sessionTTL,
+	})
+	if err != nil {
+		return err
+	}
+	updateIntervalMs, err := parseUpdateInterval(config, s.updateIntervalMs)
+	if err != nil {
+		return err
+	}
+	targetRole := s.targetRole
+	if raw, ok := configValue(config, "target-role"); ok {
+		targetRole = raw
+	}
 
-	s.affinityWeight = parseFloatConfigAllowZero(config, "affinity-weight", s.affinityWeight, 0.5)
-	s.warnRetiredKeys(config)
-	s.migrateLegacyAffinityCurve(config)
-	s.applySchedulingKnobs(config)
-	s.applyUpdateInterval(config)
-	s.applyTargetRole(config)
+	s.affinityWeight = affinityWeight
+	s.affinityHalfLife = halfLife
+	s.maxQueueSize = knobs.maxQueueSize
+	s.overloadUtil = knobs.overloadUtil
+	s.agingRate = knobs.agingRate
+	s.dispatchTimeout = knobs.dispatchTimeout
+	s.maxWorkerHistory = knobs.maxWorkerHistory
+	s.sessionTTL = knobs.sessionTTL
+	s.updateIntervalMs = updateIntervalMs
+	s.targetRole = targetRole
+	s.applyCountedRole()
 	s.config = config
+	return nil
 }
 
-// legacyPairState reports how a deprecated two-key pair fared.
-type legacyPairState int
-
-const (
-	legacyPairAbsent     legacyPairState = iota // primary key not configured
-	legacyPairIncomplete                        // primary set, peer missing
-	legacyPairReady                             // both set: migrate the value
-)
-
-// readLegacyPair loads a deprecated two-key pair and warns when an explicit new
-// key overrides the migrated value.
-func readLegacyPair(config map[string]string, primary, peer, newKey string) (string, string, legacyPairState) {
-	primaryRaw, hasPrimary := config[primary]
-	if !hasPrimary {
-		return "", "", legacyPairAbsent
-	}
-	peerRaw, hasPeer := config[peer]
-	if !hasPeer {
-		return primaryRaw, "", legacyPairIncomplete
-	}
-	if _, hasNew := config[newKey]; hasNew {
-		logger.Log().Warnf("agentic-balancer: %s and deprecated %s/%s are both configured; %s (explicit) wins",
-			newKey, primary, peer, newKey)
-	}
-	return primaryRaw, peerRaw, legacyPairReady
+// retiredConfigKeys are parameters that used to be migrated or ignored. They are
+// no longer accepted: a config that still names one fails instead of guessing a value.
+var retiredConfigKeys = []string{
+	"beta-load",
+	"gamma-affinity",
+	"aging-factor",
+	"aging-ttl",
+	"affinity-decay-mid-point",
+	"affinity-decay-k",
+	"load-score-threshold",
+	"decay-strength",
+	"min-decay-factor",
+	"cleanup-interval",
 }
 
-// migrateLegacyBetaGamma migrates the retired load/affinity pair onto affinity-weight;
-// degenerate ratios are rejected instead of approximated.
-func (s *SessionAwareScheduler) migrateLegacyBetaGamma(config map[string]string) {
-	betaRaw, gammaRaw, state := readLegacyPair(config, "beta-load", "gamma-affinity", "affinity-weight")
-	if state == legacyPairIncomplete {
-		logger.Log().Warnf("agentic-balancer: beta-load set without gamma-affinity; ratio is underdetermined, using affinity-weight=%v", s.affinityWeight)
-	}
-	if state != legacyPairReady {
-		return
-	}
-	beta, errB := strconv.ParseFloat(betaRaw, 64)
-	gamma, errG := strconv.ParseFloat(gammaRaw, 64)
-	if errB != nil || errG != nil || beta < 0 || gamma < 0 {
-		logger.Log().Warnf("agentic-balancer: legacy beta-load/gamma-affinity invalid (beta=%q gamma=%q); ignoring", betaRaw, gammaRaw)
-		return
-	}
-	switch {
-	case beta > 0:
-		s.affinityWeight = gamma / beta
-		logger.Log().Warnf("agentic-balancer: beta-load/gamma-affinity are deprecated; one-way migrated to affinity-weight=γ/β=%v", s.affinityWeight)
-	case gamma > 0:
-		// Pure affinity has no finite γ/β: fail loud rather than masking the
-		// division with an arbitrary epsilon.
-		logger.Log().Errorf("agentic-balancer: beta-load=0 with gamma-affinity=%q is pure affinity, "+
-			"not migratable to affinity-weight; configure affinity-weight explicitly", gammaRaw)
-	default:
-		logger.Log().Errorf("agentic-balancer: beta-load=gamma-affinity=0 tied all candidates under the legacy " +
-			"formula; not equivalent to affinity-weight=0 (lowest-load wins). Configure affinity-weight explicitly")
-	}
-}
-
-// migrateLegacyAging migrates the retired aging knobs onto a per-second rate.
-func (s *SessionAwareScheduler) migrateLegacyAging(config map[string]string) {
-	factorRaw, ttlRaw, state := readLegacyPair(config, "aging-factor", "aging-ttl", "aging-rate")
-	if state == legacyPairIncomplete {
-		logger.Log().Warnf("agentic-balancer: aging-factor set without aging-ttl; rate is underdetermined, using aging-rate=%v", s.agingRate)
-	}
-	if state != legacyPairReady {
-		return
-	}
-	factor, errF := strconv.ParseFloat(factorRaw, 64)
-	ttl, errD := time.ParseDuration(ttlRaw)
-	if errF != nil || errD != nil || factor < 0 || ttl <= 0 {
-		logger.Log().Warnf("agentic-balancer: legacy aging-factor/aging-ttl invalid (factor=%q ttl=%q); ignoring", factorRaw, ttlRaw)
-		return
-	}
-	s.agingRate = factor / ttl.Seconds()
-	logger.Log().Warnf("agentic-balancer: aging-factor/aging-ttl are deprecated; one-way migrated to aging-rate=%v priority/s", s.agingRate)
-}
-
-// warnRetiredKeys reports knobs that were retired without a direct equivalent.
-func (s *SessionAwareScheduler) warnRetiredKeys(config map[string]string) {
-	for _, retired := range []string{"load-score-threshold", "decay-strength", "min-decay-factor", "cleanup-interval"} {
-		if raw, exists := config[retired]; exists && raw != "" {
-			logger.Log().Warnf("agentic-balancer: %s=%q is retired with no direct equivalent "+
-				"(single threshold overload-util + continuous gate g_U replace the segmented penalty; "+
-				"cleanup cadence is owned by the controller tick, cleanup-interval never drove a timer)",
-				retired, raw)
+func rejectRetiredKeys(config map[string]string) error {
+	var found []string
+	for _, key := range retiredConfigKeys {
+		if _, ok := configValue(config, key); ok {
+			found = append(found, key)
 		}
 	}
+	if len(found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("agentic-balancer: removed config keys %s; delete them and use the current parameters", strings.Join(found, ", "))
 }
 
-// migrateLegacyAffinityCurve maps the deprecated decay knobs onto the half-life curve;
-// only the 50% decay point is aligned, decay-k has no equivalent.
-func (s *SessionAwareScheduler) migrateLegacyAffinityCurve(config map[string]string) {
-	_, hasMid := config["affinity-decay-mid-point"]
-	if hasMid {
-		if _, hasNew := config["affinity-half-life"]; hasNew {
-			logger.Log().Warnf("agentic-balancer: affinity-half-life and deprecated affinity-decay-k/mid-point are both configured; " +
-				"affinity-half-life (explicit) wins")
-		}
-		mid := parseFloatConfig(config, "affinity-decay-mid-point", s.affinityHalfLife.Seconds(), 30.0)
-		s.affinityHalfLife = time.Duration(mid * float64(time.Second))
-		logger.Log().Warnf("agentic-balancer: affinity-decay-k/affinity-decay-mid-point are deprecated; "+
-			"migrated to affinity-half-life=%v (curve replaced, only the 50%% decay point is aligned; k=%q has no new equivalent)",
-			s.affinityHalfLife, config["affinity-decay-k"])
-	}
-	if _, hasK := config["affinity-decay-k"]; hasK && !hasMid {
-		logger.Log().Warnf("agentic-balancer: affinity-decay-k is deprecated with no direct equivalent "+
-			"(half-life decay has no steepness knob); ignored, using affinity-half-life=%v", s.affinityHalfLife)
-	}
-	s.affinityHalfLife = parseDurationConfig(config, "affinity-half-life", s.affinityHalfLife, 30*time.Second)
+// schedulingKnobs is the numeric config committed together after every key parses.
+type schedulingKnobs struct {
+	maxQueueSize     int
+	overloadUtil     float64
+	agingRate        float64
+	dispatchTimeout  time.Duration
+	maxWorkerHistory int
+	sessionTTL       time.Duration
 }
 
-// applySchedulingKnobs parses the current, non-deprecated numeric knobs.
-func (s *SessionAwareScheduler) applySchedulingKnobs(config map[string]string) {
-	s.maxQueueSize = parseIntConfig(config, "max-queue-size", s.maxQueueSize, 1000)
-	s.overloadUtil = parseFloatConfig(config, "overload-util", s.overloadUtil, 0.90)
+// parseSchedulingKnobs parses the numeric knobs.
+func parseSchedulingKnobs(config map[string]string, cur schedulingKnobs) (schedulingKnobs, error) {
+	var err error
+	if cur.maxQueueSize, err = parseIntConfig(config, "max-queue-size", cur.maxQueueSize, 1000); err != nil {
+		return schedulingKnobs{}, err
+	}
+	rawOverload, hasOverload := configValue(config, "overload-util")
+	if cur.overloadUtil, err = parseFloatConfig(config, "overload-util", cur.overloadUtil, 0.90); err != nil {
+		return schedulingKnobs{}, err
+	}
 	// U must be finite and in (0,1]: the gate divides by U, so 0 is rejected.
-	if s.overloadUtil <= 0 || s.overloadUtil > 1 || math.IsNaN(s.overloadUtil) || math.IsInf(s.overloadUtil, 0) {
-		logger.Log().Warnf("agentic-balancer: invalid overload-util=%v (want 0<U<=1), using default 0.90", s.overloadUtil)
-		s.overloadUtil = 0.90
+	if hasOverload && (cur.overloadUtil <= 0 || cur.overloadUtil > 1) {
+		return schedulingKnobs{}, fmt.Errorf("agentic-balancer: invalid overload-util=%q (want 0<U<=1)", rawOverload)
 	}
-	s.agingRate = parseFloatConfigAllowZero(config, "aging-rate", s.agingRate, queue.DefaultAgingRate)
-	s.dispatchTimeout = parseDurationConfig(config, "dispatch-timeout", s.dispatchTimeout, 30*time.Second)
-	s.maxWorkerHistory = parseIntConfig(config, "max-worker-history", s.maxWorkerHistory, 4)
-	s.sessionTTL = parseDurationConfig(config, "session-ttl", s.sessionTTL, 30*time.Minute)
+	if cur.agingRate, err = parseFloatConfigAllowZero(config, "aging-rate", cur.agingRate, queue.DefaultAgingRate); err != nil {
+		return schedulingKnobs{}, err
+	}
+	if cur.dispatchTimeout, err = parseDurationConfig(config, "dispatch-timeout", cur.dispatchTimeout, 30*time.Second); err != nil {
+		return schedulingKnobs{}, err
+	}
+	if cur.maxWorkerHistory, err = parseIntConfig(config, "max-worker-history", cur.maxWorkerHistory, 4); err != nil {
+		return schedulingKnobs{}, err
+	}
+	if cur.sessionTTL, err = parseDurationConfig(config, "session-ttl", cur.sessionTTL, 30*time.Minute); err != nil {
+		return schedulingKnobs{}, err
+	}
+	return cur, nil
 }
 
-// applyUpdateInterval parses the stats refresh interval shared with abc6. A
+// parseUpdateInterval parses the stats refresh interval shared with abc6. A
 // negative value means no periodic refresh and is accepted instead of rejected.
-func (s *SessionAwareScheduler) applyUpdateInterval(config map[string]string) {
-	raw, exists := config[constant.UpdateIntervalMs]
-	if !exists || raw == "" {
-		return
+func parseUpdateInterval(config map[string]string, cur int64) (int64, error) {
+	raw, ok := configValue(config, constant.UpdateIntervalMs)
+	if !ok {
+		return cur, nil
 	}
 	v, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		logger.Log().Warnf("agentic-balancer: invalid %s=%q, using %d",
-			constant.UpdateIntervalMs, raw, s.updateIntervalMs)
-		return
+		return cur, fmt.Errorf("agentic-balancer: invalid %s=%q", constant.UpdateIntervalMs, raw)
 	}
-	s.updateIntervalMs = v
+	return v, nil
 }
 
-// applyTargetRole applies target-role and keeps the per-role instance count
-// consistent; abInstancesMu is a leaf lock and never re-enters the decision path.
-func (s *SessionAwareScheduler) applyTargetRole(config map[string]string) {
-	if raw, ok := config["target-role"]; ok && raw != "" {
-		s.targetRole = raw
-	}
+// applyCountedRole keeps the per-role instance count consistent. abInstancesMu
+// is a leaf lock and never re-enters the decision path. Call it only after the
+// new targetRole has been stored.
+func (s *SessionAwareScheduler) applyCountedRole() {
 	if s.countedRole == s.targetRole {
 		return
 	}
@@ -308,68 +281,75 @@ func (s *SessionAwareScheduler) applyTargetRole(config map[string]string) {
 	}
 }
 
-// On missing/invalid value returns cur if non-zero, else def.
-func parseFloatConfig(config map[string]string, key string, cur, def float64) float64 {
+// configValue reports a configured key. An empty string is treated as omitted.
+func configValue(config map[string]string, key string) (string, bool) {
 	raw, exists := config[key]
-	if !exists {
+	if !exists || raw == "" {
+		return "", false
+	}
+	return raw, true
+}
+
+// parseFloatConfig keeps cur when the key is omitted. cur <= 0 falls back to def
+// so a zero constructor field still receives the documented default. An explicit
+// value that does not parse, or is negative or non-finite, is an error.
+func parseFloatConfig(config map[string]string, key string, cur, def float64) (float64, error) {
+	raw, ok := configValue(config, key)
+	if !ok {
 		if cur > 0 {
-			return cur
+			return cur, nil
 		}
-		return def
+		return def, nil
 	}
 	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil || v < 0 {
-		logger.Log().Warnf("agentic-balancer: invalid %s=%q, using default %v", key, raw, def)
-		return def
+	if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("agentic-balancer: invalid %s=%q", key, raw)
 	}
-	return v
+	return v, nil
 }
 
 // parseFloatConfigAllowZero accepts an explicit 0 (λ=0 pure load, η=0 aging off).
 // A missing key keeps cur, so UpdateConfig never re-enables a disabled knob.
-func parseFloatConfigAllowZero(config map[string]string, key string, cur, def float64) float64 {
-	raw, exists := config[key]
-	if !exists {
-		return cur
+func parseFloatConfigAllowZero(config map[string]string, key string, cur, def float64) (float64, error) {
+	raw, ok := configValue(config, key)
+	if !ok {
+		return cur, nil
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-		logger.Log().Warnf("agentic-balancer: invalid %s=%q, using default %v", key, raw, def)
-		return def
+		return 0, fmt.Errorf("agentic-balancer: invalid %s=%q", key, raw)
 	}
-	return v
+	return v, nil
 }
 
-func parseIntConfig(config map[string]string, key string, cur, def int) int {
-	raw, exists := config[key]
-	if !exists {
+func parseIntConfig(config map[string]string, key string, cur, def int) (int, error) {
+	raw, ok := configValue(config, key)
+	if !ok {
 		if cur > 0 {
-			return cur
+			return cur, nil
 		}
-		return def
+		return def, nil
 	}
 	v, err := strconv.Atoi(raw)
 	if err != nil || v < 0 {
-		logger.Log().Warnf("agentic-balancer: invalid %s=%q, using default %v", key, raw, def)
-		return def
+		return 0, fmt.Errorf("agentic-balancer: invalid %s=%q", key, raw)
 	}
-	return v
+	return v, nil
 }
 
-func parseDurationConfig(config map[string]string, key string, cur, def time.Duration) time.Duration {
-	raw, exists := config[key]
-	if !exists {
+func parseDurationConfig(config map[string]string, key string, cur, def time.Duration) (time.Duration, error) {
+	raw, ok := configValue(config, key)
+	if !ok {
 		if cur > 0 {
-			return cur
+			return cur, nil
 		}
-		return def
+		return def, nil
 	}
 	v, err := time.ParseDuration(raw)
 	if err != nil || v <= 0 {
-		logger.Log().Warnf("agentic-balancer: invalid %s=%q, using default %v", key, raw, def)
-		return def
+		return 0, fmt.Errorf("agentic-balancer: invalid %s=%q", key, raw)
 	}
-	return v
+	return v, nil
 }
 
 func (s *SessionAwareScheduler) Init(config map[string]string) error {
@@ -380,7 +360,9 @@ func (s *SessionAwareScheduler) Init(config map[string]string) error {
 	// rewrites them under the same lock.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.applyConfig(config)
+	if err := s.applyConfig(config); err != nil {
+		return err
+	}
 
 	logger.Log().Infof("Initializing agentic-balancer scheduler: targetRole=%s, affinityWeight=%.3f overloadUtil=%.2f affinityHalfLife=%s agingRate=%.4f dispatchTimeout=%s updateIntervalMs=%d",
 		s.targetRole, s.affinityWeight, s.overloadUtil, s.affinityHalfLife, s.agingRate, s.dispatchTimeout, s.updateIntervalMs)
@@ -397,7 +379,7 @@ func (s *SessionAwareScheduler) Init(config map[string]string) error {
 	sm.Sessions.SetMaxWorkerHistory(s.maxWorkerHistory)
 	s.pq = queue.NewPriorityQueue(s.maxQueueSize, s.agingRate)
 	s.ctrl = controller.NewController(sm, controller.ControllerConfig{
-		Interval:       5 * time.Second,
+		Interval:       time.Second,
 		StaleWorkerTTL: 60 * time.Second,
 		OverloadUtil:   s.overloadUtil,
 		TargetRole:     s.targetRole,
@@ -497,7 +479,9 @@ func (s *SessionAwareScheduler) UpdateConfig(config map[string]string) error {
 	old := scoreWeights{s.affinityWeight, s.overloadUtil, s.affinityHalfLife}
 	oldAgingRate, oldQueueSize := s.agingRate, s.maxQueueSize
 	oldHistory, oldSessionTTL := s.maxWorkerHistory, s.sessionTTL
-	s.applyConfig(config)
+	if err := s.applyConfig(config); err != nil {
+		return err
+	}
 	// Object-owned knobs are applied through their setters; writing only the field would be
 	// silently ignored. Lock order: s.mu → pq.mu/session locks/TTL lock, never the reverse.
 	if s.pq != nil {

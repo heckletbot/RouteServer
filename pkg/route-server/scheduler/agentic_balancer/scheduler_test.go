@@ -807,89 +807,54 @@ func TestParseSessionContext_WhitespaceOnlyHeaderIgnored(t *testing.T) {
 	}
 }
 
-// --- config migration & hot update (spec §6.2/§6.3) ---
+// --- config & hot update ---
 
-func TestApplyConfigLegacyMigration(t *testing.T) {
+func TestRetiredConfigKeysRejected(t *testing.T) {
 	_, cleanup := setupSM(t)
 	defer cleanup()
-	s := newScheduler()
-
-	if err := s.Init(map[string]string{
-		"beta-load":                "0.4",
-		"gamma-affinity":           "0.2",
-		"aging-factor":             "10.0",
-		"aging-ttl":                "60s",
-		"affinity-decay-mid-point": "30.0",
-	}); err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
-	if s.affinityWeight != 0.5 {
-		t.Errorf("β/γ migration: expected λ=0.5, got %v", s.affinityWeight)
-	}
-	if s.agingRate != 10.0/60.0 {
-		t.Errorf("aging pair migration: expected η=1/6, got %v", s.agingRate)
-	}
-	if s.affinityHalfLife != 30*time.Second {
-		t.Errorf("mid-point migration: expected H=30s, got %v", s.affinityHalfLife)
-	}
-}
-
-func TestApplyConfigExplicitNewKeyWinsOverLegacy(t *testing.T) {
-	_, cleanup := setupSM(t)
-	defer cleanup()
-	s := newScheduler()
-	// Ordering guarantee: legacy converted first, explicit new key parsed
-	// after → new key wins (spec §6.2 "both configured → no silent override":
-	// here affinity-weight is the winner and migration logged a warning).
-	if err := s.Init(map[string]string{
-		"beta-load":       "0.4",
-		"gamma-affinity":  "0.2", // would migrate to 0.5
-		"affinity-weight": "0.9", // must win
-	}); err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
-	if s.affinityWeight != 0.9 {
-		t.Fatalf("expected explicit affinity-weight 0.9 to win, got %v", s.affinityWeight)
-	}
-}
-
-func TestApplyConfigDegenerateLegacyFailsLoudNotMagic(t *testing.T) {
-	_, cleanup := setupSM(t)
-	defer cleanup()
-	s := newScheduler()
-	sawInit := false
-	for _, w := range []struct{ b, g string }{{"0", "0.2"}, {"0", "0"}} {
-		s2 := newScheduler()
-		if err := s2.Init(map[string]string{"beta-load": w.b, "gamma-affinity": w.g}); err != nil {
-			t.Fatalf("Init failed: %v", err)
+	fresh := newScheduler()
+	for _, key := range retiredConfigKeys {
+		s := newScheduler()
+		err := s.Init(map[string]string{key: "1", "affinity-weight": "0.9"})
+		if err == nil {
+			t.Fatalf("removed key %s must fail init", key)
 		}
-		// β=0 regimes have no finite λ and must not fabricate one; default kept.
-		if s2.affinityWeight != s.affinityWeight {
-			t.Errorf("degenerate legacy (β=%v γ=%v) must not change λ: expected %v, got %v",
-				w.b, w.g, s.affinityWeight, s2.affinityWeight)
+		if s.running.Load() {
+			t.Errorf("failed init for %s must not mark the scheduler running", key)
 		}
-		sawInit = true
-	}
-	if !sawInit {
-		t.Fatal("test setup error")
+		if s.affinityWeight != fresh.affinityWeight {
+			t.Errorf("removed key %s must not apply sibling keys, got λ=%v", key, s.affinityWeight)
+		}
 	}
 }
 
-func TestApplyConfigInvalidOverloadUtilReverts(t *testing.T) {
+func TestApplyConfigInvalidOverloadUtilRejects(t *testing.T) {
 	_, cleanup := setupSM(t)
 	defer cleanup()
 	s := newScheduler()
-	if err := s.Init(map[string]string{"overload-util": "0"}); err != nil {
-		t.Fatalf("Init failed: %v", err)
+	if err := s.Init(map[string]string{"overload-util": "0"}); err == nil {
+		t.Fatal("overload-util=0 must fail init")
+	}
+	if s.running.Load() {
+		t.Fatal("failed init must not start the scheduler")
 	}
 	if s.overloadUtil != 0.90 {
-		t.Errorf("U=0 must revert to default 0.90 (gate divides by U), got %v", s.overloadUtil)
+		t.Errorf("rejected overload-util must not be stored, got %v", s.overloadUtil)
 	}
-	if err := s.UpdateConfig(map[string]string{"overload-util": "1.5"}); err != nil {
-		t.Fatalf("UpdateConfig failed: %v", err)
+	if err := s.Init(nil); err != nil {
+		t.Fatalf("Init defaults: %v", err)
+	}
+	if err := s.UpdateConfig(map[string]string{"overload-util": "1.5"}); err == nil {
+		t.Fatal("overload-util=1.5 must be rejected")
 	}
 	if s.overloadUtil != 0.90 {
-		t.Errorf("U=1.5 out of (0,1] must revert to default, got %v", s.overloadUtil)
+		t.Errorf("rejected update must keep 0.90, got %v", s.overloadUtil)
+	}
+	if err := s.UpdateConfig(map[string]string{"affinity-weight": "0.2", "overload-util": "nope"}); err == nil {
+		t.Fatal("mixed invalid update must be rejected")
+	}
+	if s.affinityWeight != 0.5 || s.overloadUtil != 0.90 {
+		t.Errorf("rejected update must not apply sibling keys, got λ=%v U=%v", s.affinityWeight, s.overloadUtil)
 	}
 }
 
