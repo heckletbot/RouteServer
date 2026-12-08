@@ -379,8 +379,8 @@ func (s *SessionAwareScheduler) Init(config map[string]string) error {
 	sm.Sessions.SetMaxWorkerHistory(s.maxWorkerHistory)
 	s.pq = queue.NewPriorityQueue(s.maxQueueSize, s.agingRate)
 	s.ctrl = controller.NewController(sm, controller.ControllerConfig{
-		Interval:       5 * time.Second,
-		StaleWorkerTTL: 60 * time.Second,
+		Interval:       time.Second,
+		StaleWorkerTTL: 10 * time.Second,
 		OverloadUtil:   s.overloadUtil,
 		TargetRole:     s.targetRole,
 	}, nil, s.pq, s.drainRound)
