@@ -189,16 +189,6 @@ WaitingQueue >= 2  or  RunningQueue >= batchsize - 1
 
 ---
 
-## coord
-
-PD 分离下，一侧 worker 全空闲、另一侧全忙时，请求仍会被拆成 prefill 和 decode 两跳。coord 在进入各角色调度之前做一次失衡判断：恰好一侧空闲，且计算长度落在该角色窗口内时，由那个空闲 worker 整段服务。其余情况保持原来的 PD 路径。
-
-适用于已经做了 PD 分离、并且希望在单侧空闲时少走一跳的场景。它不替换 prefill、decode 上配置的 round-robin、apc、abc6 等调度算法。回落 PD 后，仍由那些算法选人。
-
-原理、调度逻辑、配置参数和 YAML 文件样例见 [Coord 弹性路由](coord-routing.zh-CN.md)。
-
----
-
 ## agentic-balancer
 
 面向多轮 agent 流量的调度器。它用本地在飞预留、排队数和 KV 占用计算利用率，只在利用率低于阈值的 worker 里打分；分数由负载和会话历史亲和度组成。全部 worker 都达到阈值时请求进入优先级队列。队列非空时，新请求也进入队列。
@@ -206,6 +196,16 @@ PD 分离下，一侧 worker 全空闲、另一侧全忙时，请求仍会被拆
 适用于必须带会话 ID 的 Agent 流量：同一会话回到最近用过的 worker，过载时排队。没有会话 ID 时亲和度为 0，只剩负载打分。默认挂在 prefill 上，通过 `target-role` 也可以挂在 decode 上。它替换该角色上原来的 apc 或 abc6。普通调度失败回退 round-robin；客户端取消和排队等待超时不回退。
 
 原理、调度逻辑、配置参数和 YAML 文件样例见 [Agentic Balancer](agentic-balancer.zh-CN.md)。
+
+---
+
+## coord
+
+PD 分离下，一侧 worker 全空闲、另一侧全忙时，请求仍会被拆成 prefill 和 decode 两跳。coord 在进入各角色调度之前做一次失衡判断：恰好一侧空闲，且计算长度落在该角色窗口内时，由那个空闲 worker 整段服务。其余情况保持原来的 PD 路径。
+
+适用于已经做了 PD 分离、并且希望在单侧空闲时少走一跳的场景。它不替换 prefill、decode 上配置的 round-robin、apc、abc6 等调度算法。回落 PD 后，仍由那些算法选人。
+
+原理、调度逻辑、配置参数和 YAML 文件样例见 [Coord 弹性路由](coord-routing.zh-CN.md)。
 
 ---
 
