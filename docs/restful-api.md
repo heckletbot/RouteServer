@@ -26,6 +26,7 @@ The **Listen Port** in each API description indicates which port the API listens
 - [11. Event Sync Request API](#11-event-sync-request-api)
 - [12. Blacklist Management API](#12-blacklist-management-api)
 - [13. Dynamic Proxy API](#13-dynamic-proxy-api)
+- [14. Planner Adapter API](#14-planner-adapter-api)
 
 ## 1. Status Query API
 
@@ -1780,6 +1781,34 @@ Dynamic proxy paths are dynamically registered according to configured whitelist
     }
 }
 ```
+
+## 14. Planner Adapter API
+
+These endpoints are registered only when `planner-adapter` is enabled. Role and window APIs require `Authorization: Bearer <token>` from `planner-adapter.role-control-token-file`. Paths can be overridden in that config section.
+
+### GET /symmetric_pd/roles
+
+**Listen Port**: Service Port
+
+Returns the current role assignment, epoch and revision.
+
+### PUT /symmetric_pd/roles
+
+**Listen Port**: Service Port
+
+Compare-and-set role update. The body carries `epoch`, `revision`, `expected` and `desired`. A stale epoch or revision is rejected.
+
+### GET /symmetric_pd/backend/loads
+
+**Listen Port**: Service Port
+
+Returns per-worker load, throughput and completed-request counters.
+
+### GET /symmetric_pd/window
+
+**Listen Port**: Service Port
+
+Returns the aggregated decision window used by `rs_planner`.
 
 ## Notes
 

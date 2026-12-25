@@ -537,6 +537,33 @@ conductor:
 
 ---
 
+## planner-adapter
+
+`planner-adapter` 段向 `rs_planner` 暴露角色控制和负载接口。
+
+```yaml
+planner-adapter:
+  enable: false
+  apply-role-changes: true
+  role-control-token-file: /path/to/role.token
+  window-path: /symmetric_pd/window
+  window-retention-secs: 3600
+  window-sample-secs: 1
+```
+
+| 配置项 | 类型 | 说明 | 默认值 / 约束 |
+| --- | --- | --- | --- |
+| `planner-adapter.enable` | bool | 注册 `/symmetric_pd/*` 并订阅 planner 指标 | 省略视为开启；模板默认值：`false` |
+| `planner-adapter.apply-role-changes` | bool | 是否把 `PUT /symmetric_pd/roles` 落到实例表 | 省略视为执行 |
+| `planner-adapter.role-control-token-file` | string | 角色和窗口接口使用的 Bearer token 文件 | 角色控制需要该文件；读失败时这些接口返回 503 |
+| `planner-adapter.role-control-path` | string | 角色表路径 | 默认值：`/symmetric_pd/roles` |
+| `planner-adapter.backend-loads-path` | string | 各 worker 负载快照路径 | 默认值：`/symmetric_pd/backend/loads` |
+| `planner-adapter.window-path` | string | 聚合决策窗口路径 | 默认值：`/symmetric_pd/window` |
+| `planner-adapter.window-retention-secs` | float | 窗口样本保留时长 | 默认值：`3600` |
+| `planner-adapter.window-sample-secs` | float | 窗口采样间隔 | 默认值：`1` |
+
+---
+
 ## scheduler-manager
 
 `scheduler-manager` 段配置面向不同实例角色的请求调度策略，包括基于 SLO 的调度与远程调度。

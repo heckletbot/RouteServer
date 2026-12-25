@@ -222,6 +222,13 @@ apc-manager:
       max-entries: 32768 # maximum number of entries
       max-memory-mb: 512 # maximum memory usage
       cache-ttl-sec: 3600 # timeout duration, unit: seconds
+planner-adapter:
+  enable: false # set true to expose /symmetric_pd/* for rs_planner
+  apply-role-changes: true
+  role-control-token-file: "" # required when enable is true
+  window-path: /symmetric_pd/window
+  window-retention-secs: 3600
+  window-sample-secs: 1
 conductor:
   enabled: false # enable Mooncake Conductor prefix-hit queries; RouteServer does not register instances
   base-url: http://127.0.0.1:13333 # absolute http/https URL of the Conductor service

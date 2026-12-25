@@ -69,3 +69,10 @@ e2etest/report/
 e2etest/environment/
 .codemate
 .worktrees/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/

@@ -1,0 +1,147 @@
+diff --git a/evolving_infra/planner/perf_model/observation_fit.py b/evolving_infra/planner/perf_model/observation_fit.py
+--- a/evolving_infra/planner/perf_model/observation_fit.py
++++ b/evolving_infra/planner/perf_model/observation_fit.py
+@@ -60,6 +60,24 @@
+     for rows in by_url.values():
+         rows.sort(key=lambda r: r["at"])
+     return by_url
++
++
++def _pick_histogram(rows, *candidates):
++    """The histogram present in the scrapes, in preference order.
++
++    vLLM 0.11 (vllm-ascend 0.32) renamed the decode step latency: engines export
++    ``vllm:inter_token_latency_seconds``, while older builds export
++    ``vllm:time_per_output_token_seconds``. Hard-coding one name made the decode
++    fit read a histogram the engine never wrote, so every decode worker failed
++    with "fewer than three closed decode intervals".
++    """
++    seen = set()
++    for row in rows:
++        seen.update(row["totals"])
++    for name in candidates:
++        if name in seen:
++            return name
++    return candidates[0]
+ 
+ 
+ def _delta_rows(rows, *, tokens_key, tokens_total, count_key, mean_sum, mean_count, batch_key=None, max_gap=8.0):
+@@ -116,10 +134,11 @@
+ def fit_worker(rows, role: str):
+     """The two-term model this worker's own learning-interval observations identify."""
+     if role == "prefill":
++        ttft = _pick_histogram(rows, "vllm:time_to_first_token_seconds_sum",
++                               "vllm:request_prefill_time_seconds_sum")
+         samples = _delta_rows(rows, tokens_key="prompt", tokens_total="vllm:prompt_tokens_total",
+                               count_key="vllm:request_success_total",
+-                              mean_sum="vllm:time_to_first_token_seconds_sum",
+-                              mean_count="vllm:time_to_first_token_seconds_count")
++                              mean_sum=ttft, mean_count=ttft.replace("_sum", "_count"))
+         if len(samples) < 3:
+             raise ValueError("fewer than three closed prefill intervals")
+         x = np.array([s["tokens_per_request"] for s in samples])
+@@ -138,10 +157,12 @@
+                         "Every completed request carried the same prompt length, so the step term and the "
+                         "per-token term are collinear: the reported step term is not a step cost."]))
+     if role == "decode":
++        tpot = _pick_histogram(rows, "vllm:inter_token_latency_seconds_sum",
++                               "vllm:time_per_output_token_seconds_sum",
++                               "vllm:request_time_per_output_token_seconds_sum")
+         samples = _delta_rows(rows, tokens_key="generation", tokens_total="vllm:generation_tokens_total",
+                               count_key="vllm:request_success_total",
+-                              mean_sum="vllm:time_per_output_token_seconds_sum",
+-                              mean_count="vllm:time_per_output_token_seconds_count",
++                              mean_sum=tpot, mean_count=tpot.replace("_sum", "_count"),
+                               batch_key="vllm:num_requests_running")
+         if len(samples) < 3:
+             raise ValueError("fewer than three closed decode intervals")
+@@ -150,6 +171,8 @@
+         (step, per_batch), residual, identified = _nonnegative_two_term(x, y)
+         return dict(method=DECODE_METHOD, origin="measured_service_level",
+                     coefficients=[step, per_batch, 0.0],
++                    draft_tokens=1,
++                    batch_support=sorted({1} | {int(round(float(v))) for v in x}),
+                     validation_rms_s=residual,
+                     intervals=len(samples),
+                     identified=dict(step=identified, per_batch=identified),
+@@ -163,33 +186,58 @@
+     raise ValueError("unknown role %r" % role)
+ 
+ 
++def _node_role(spec):
++    """The node's declared initial role: a role string, or the worker dict the manager passes."""
++    if isinstance(spec, str):
++        return spec
++    return spec.get("initial_role") or spec.get("role")
++
++
+ def observation_report(*, loads_path, capacities: dict, roles: dict, start: float, end: float,
+                        experts, top_k, prior: dict, reason: str):
+-    """A fit report in the shape the controller reads, built from recorded observations."""
++    """A fit report in the shape the controller reads, built from recorded observations.
++
++    Each physical node is fitted for the role it actually served in the learning
++    interval; the other role cannot be identified on that node and is filled with a
++    same-run donor from a node that served it, exactly like ``fit_bundle`` does.
++    Fitting both roles on every node (the previous behaviour) was unsatisfiable: a
++    prefill node never closes a decode interval, so the report always ended with
++    "fewer than three closed decode intervals" on every prefill worker and vice versa.
++    """
+     by_url = read_records(loads_path)
+     url_of_node = {node: worker["url"] for node, worker in roles.items()}
++    node_role = {node: _node_role(roles.get(node)) for node in capacities}
+     failures, workers = {}, {}
+     for node, capacity in capacities.items():
+         url = url_of_node.get(node)
+         rows = by_url.get(url, [])
+         inside = [row for row in rows if start <= row["at"] <= end] or rows
+         entry = {k: capacity[k] for k in ("kv_capacity_tokens", "max_running_requests") if k in capacity}
++        role = node_role.get(node)
++        try:
++            model = fit_worker(inside, role)
++            model["calibration_node"] = node
++            entry[role] = dict(origin=model["origin"], models=[model])
++        except ValueError as error:
++            failures["%s:%s" % (node, role)] = str(error)
++        workers[node] = entry
++    # Donors are MODEL dicts, not worker entries: capacity.py reads profile['coefficients']
++    # from each element of worker[role]['models'].
++    donors = {role: [w[role]["models"][0] for w in workers.values() if role in w]
++              for role in ("prefill", "decode")}
++    if not workers or any(not donor for donor in donors.values()):
++        raise ValueError("Observation fit incomplete: %r" % (failures,))
++    for node, entry in workers.items():
+         for role in ("prefill", "decode"):
+-            try:
+-                model = fit_worker(inside, role)
+-                model["calibration_node"] = node
+-                entry[role] = dict(origin=model["origin"], models=[model])
+-            except ValueError as error:
+-                failures["%s:%s" % (node, role)] = str(error)
+-        workers[node] = entry
+-    if not workers or any(role not in w for w in workers.values() for role in ("prefill", "decode")):
+-        raise ValueError("Observation fit incomplete: %r" % (failures,))
++            if role not in entry:
++                entry[role] = dict(origin="same_run_role_prior", models=donors[role])
+     limitations = [
+         "Fitted from the engines' service-level counters, not SGLang scheduler step traces (%s)." % reason,
+         "Prefill is a two-term fit (step, new token): attention-pair and restored-token terms are not identified.",
+         "Decode is a two-term fit (step, batch): expert-fraction, context and speculative acceptance are not identified.",
+         "Service-level means include queueing inside the measured window.",
+         "One learning interval only; run-to-run spread is not characterized.",
++        "Only the initial role is measured on each physical node; the other role uses a same-run donor.",
+     ]
+     for node, entry in workers.items():
+         for role in ("prefill", "decode"):
+diff --git a/evolving_infra/planner/observability/load_observations.py b/evolving_infra/planner/observability/load_observations.py
+--- a/evolving_infra/planner/observability/load_observations.py
++++ b/evolving_infra/planner/observability/load_observations.py
+@@ -26,6 +26,8 @@
+ KEEP_PREFIXES = (
+     "vllm:time_to_first_token_seconds",
+     "vllm:time_per_output_token_seconds",
++    "vllm:inter_token_latency_seconds",
++    "vllm:request_time_per_output_token_seconds",
+     "vllm:e2e_request_latency_seconds",
+     "vllm:prompt_tokens_total",
+     "vllm:generation_tokens_total",

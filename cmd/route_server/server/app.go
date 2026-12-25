@@ -46,6 +46,7 @@ import (
 	"route-server/pkg/route-server/handler/pipeline"
 	"route-server/pkg/route-server/instances"
 	"route-server/pkg/route-server/metrics"
+	"route-server/pkg/route-server/planneradapter"
 	"route-server/pkg/route-server/scheduler"
 )
 
@@ -66,6 +67,7 @@ type Managers struct {
 	workerHealthChecker    *cluster.WorkerHealthChecker
 	instanceManager        instances.Manager
 	schedulerManager       scheduler.Manager
+	plannerAdapter         *planneradapter.Adapter
 	messageCenter          utils.MessageCenter
 	apcManager             *apc.Manager // New: independent APC manager
 	conductorManager       *conductor.RegistrationManager
@@ -217,6 +219,10 @@ func (a *App) initManagers() (*Managers, error) {
 	if err != nil {
 		return managers, fmt.Errorf("fail to create instance-manager, err = %v", err)
 	}
+	plannerAdapter, err := planneradapter.New(options.GetConfig().PlannerAdapterCfg, instanceManager)
+	if err != nil {
+		return managers, fmt.Errorf("fail to create planner adapter, err = %v", err)
+	}
 	adminHandler.SetInstanceManager(instanceManager)
 	adminHandler.LeaderServingEventHandler.RegisterListener(instanceManager)
 	if stateApplier, ok := instanceManager.(cluster.StateApplier); ok {
@@ -279,6 +285,7 @@ func (a *App) initManagers() (*Managers, error) {
 	managers.pdLinkBlacklistManager = pdLinkBlacklistManager
 	managers.schedulerManager = schedulerManager
 	managers.instanceManager = instanceManager
+	managers.plannerAdapter = plannerAdapter
 	managers.apcManager = apcManager
 	managers.conductorManager = conductorManager
 	managers.conductorQuerier = conductorQuerier

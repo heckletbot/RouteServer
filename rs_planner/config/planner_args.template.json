@@ -1,0 +1,115 @@
+{
+  "router_url": "http://127.0.0.1:8004",
+  "role_control_token_file": "/tmp/evo-planner/role-control.token",
+  "run_dir": "/tmp/evo-planner/run",
+  "scratch_dir": "/tmp/evo-planner/scratch",
+  "backend": "sglang",
+  "workers": [
+    {
+      "node": "node0",
+      "idx": 0,
+      "name": "prefill-0",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8010",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "prefill"
+    },
+    {
+      "node": "node1",
+      "idx": 1,
+      "name": "prefill-1",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8011",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "prefill"
+    },
+    {
+      "node": "node2",
+      "idx": 2,
+      "name": "prefill-2",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8012",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "prefill"
+    },
+    {
+      "node": "node3",
+      "idx": 3,
+      "name": "prefill-3",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8013",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "prefill"
+    },
+    {
+      "node": "node4",
+      "idx": 4,
+      "name": "decode-0",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8020",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "decode"
+    },
+    {
+      "node": "node5",
+      "idx": 5,
+      "name": "decode-1",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8021",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "decode"
+    },
+    {
+      "node": "node6",
+      "idx": 6,
+      "name": "decode-2",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8022",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "decode"
+    },
+    {
+      "node": "node7",
+      "idx": 7,
+      "name": "decode-3",
+      "host": 0,
+      "ip": "127.0.0.1",
+      "url": "http://127.0.0.1:8023",
+      "trace_url": "http://127.0.0.1:9412",
+      "initial_role": "decode"
+    }
+  ],
+  "hosts": [
+    {
+      "index": 0,
+      "ip": "127.0.0.1"
+    }
+  ],
+  "prefill_shape_prior": "dsv4-flash-h200-tp4",
+  "prefill_shape_prior_sha256": null,
+  "learning_secs": 20.0,
+  "decision_period_secs": 12.0,
+  "slice_secs": 5.0,
+  "switch_standard_errors": 2.0,
+  "post_switch_exclusion_secs": 2.0,
+  "transition_hold_max_secs": 5.0,
+  "observation_gap_max_secs": 15.0,
+  "disable_prefill_observation": false,
+  "cold_start_stable_change": 0.003,
+  "cold_start_max_wait_secs": 30.0,
+  "router_poll_interval_secs": 1.0,
+  "restore_scrape_interval_secs": 1.0,
+  "clock_probe_interval_secs": 300.0,
+  "clock_tolerance_secs": 0.5,
+  "trace_port": 9412,
+  "role_script": null,
+  "loads_scrape_interval_secs": 1.0,
+  "disable_load_observation": false
+}

@@ -27,6 +27,7 @@ import (
 
 type WorkerStats interface {
 	GetRole() string                               // Node role, prefill, decode or encode
+	SetRole(role string)                           // Role is changed in place on a role update
 	GetId() string                                 // Node ID
 	GetNumericStat(statusKey string) []*MetricInfo // Node status, key is id, return value is status value, Float.Nan if not exists
 	GetNumericStatKeys() *[]string
@@ -146,6 +147,14 @@ func (zcs *ZeroCopyStats) GetNumericStat(statusKey string) []*MetricInfo {
 
 func (zcs *ZeroCopyStats) GetRole() string {
 	return zcs.Role
+}
+
+// SetRole updates the role in place so a role change does not reset the
+// instance's counters or its health state.
+func (zcs *ZeroCopyStats) SetRole(role string) {
+	zcs.statsMutex.Lock()
+	defer zcs.statsMutex.Unlock()
+	zcs.Role = role
 }
 
 func (zcs *ZeroCopyStats) GetId() string {

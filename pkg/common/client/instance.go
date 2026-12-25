@@ -27,6 +27,10 @@ type Instance struct {
 	Client instance_client.InstanceClient
 	IP     string
 	Port   int
+	// StaticInfos is the route table's static metadata (bootstrap port, KV
+	// engine id, ...) copied at instance creation. The request pipeline needs
+	// it to build vLLM Mooncake KV-transfer parameters.
+	StaticInfos map[string]string
 
 	LastError                      error
 	ConsecutiveHealthFailed        int32

@@ -236,21 +236,40 @@ type PassiveFailureConditions struct {
 	FailureStatusCodes   []int `yaml:"status-codes"`
 }
 
+// PlannerAdapterConfig controls the planner-facing HTTP surface on RouteServer:
+// the role-control registry and the backend load snapshot. The planner is an
+// external client; this adapter is the only writer of the role registry.
+type PlannerAdapterConfig struct {
+	Enable               *bool             `yaml:"enable"`
+	ApplyRoleChanges     *bool             `yaml:"apply-role-changes"`
+	RoleControlPath      string            `yaml:"role-control-path"`
+	BackendLoadsPath     string            `yaml:"backend-loads-path"`
+	WindowPath           string            `yaml:"window-path"`
+	RoleControlTokenFile string            `yaml:"role-control-token-file"`
+	WorkerURLScheme      string            `yaml:"worker-url-scheme"`
+	WorkerURLOverrides   map[string]string `yaml:"worker-url-overrides"`
+	RoleDrainWindowSecs  float64           `yaml:"role-drain-window-secs"`
+	ThroughputWindowSecs float64           `yaml:"throughput-window-secs"`
+	WindowRetentionSecs  float64           `yaml:"window-retention-secs"`
+	WindowSampleSecs     float64           `yaml:"window-sample-secs"`
+}
+
 type Config struct {
-	LogConfig          logger.Config      `yaml:"logger"`
-	ServerConfig       ServerConfig       `yaml:"server"`
-	HttpConfig         HttpConfig         `yaml:"http"`
-	SchedulersCfg      SchedulersCfg      `yaml:"scheduler-manager"`
-	InstanceManagerCfg InstanceManagerCfg `yaml:"instance-manager"`
-	APCManagerConfig   APCManagerConfig   `yaml:"apc-manager"`
-	MonitorCfg         MonitorCfg         `yaml:"monitor"`
-	MetricsCfg         MetricsCfg         `yaml:"metrics"`
-	ClusterCfg         ClusterConfig      `yaml:"cluster"`
-	ProbeCfg           ProbeCfg           `yaml:"probe"`
-	ConductorCfg       ConductorConfig    `yaml:"conductor"`
-	PeerClientCfg      *PeerClientConfig  `yaml:"peer-client,omitempty"`
-	OpsPeerClientCfg   *PeerClientConfig  `yaml:"ops-peer-client,omitempty"`
-	MetaCleanupCfg     *MetaCleanupConfig `yaml:"meta-cleanup,omitempty"`
+	LogConfig          logger.Config        `yaml:"logger"`
+	ServerConfig       ServerConfig         `yaml:"server"`
+	HttpConfig         HttpConfig           `yaml:"http"`
+	PlannerAdapterCfg  PlannerAdapterConfig `yaml:"planner-adapter"`
+	SchedulersCfg      SchedulersCfg        `yaml:"scheduler-manager"`
+	InstanceManagerCfg InstanceManagerCfg   `yaml:"instance-manager"`
+	APCManagerConfig   APCManagerConfig     `yaml:"apc-manager"`
+	MonitorCfg         MonitorCfg           `yaml:"monitor"`
+	MetricsCfg         MetricsCfg           `yaml:"metrics"`
+	ClusterCfg         ClusterConfig        `yaml:"cluster"`
+	ProbeCfg           ProbeCfg             `yaml:"probe"`
+	ConductorCfg       ConductorConfig      `yaml:"conductor"`
+	PeerClientCfg      *PeerClientConfig    `yaml:"peer-client,omitempty"`
+	OpsPeerClientCfg   *PeerClientConfig    `yaml:"ops-peer-client,omitempty"`
+	MetaCleanupCfg     *MetaCleanupConfig   `yaml:"meta-cleanup,omitempty"`
 }
 
 // ConductorConfig configures the Mooncake Conductor integration. Conductor indexes

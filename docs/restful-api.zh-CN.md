@@ -26,6 +26,7 @@
 - [11. 事件同步请求 API](#11-事件同步请求-api)
 - [12. 黑名单管理 API](#12-黑名单管理-api)
 - [13. 动态代理 API](#13-动态代理-api)
+- [14. Planner 适配 API](#14-planner-适配-api)
 
 ## 1. 状态查询 API
 
@@ -1780,6 +1781,34 @@ HTTP 500
     }
 }
 ```
+
+## 14. Planner 适配 API
+
+这些接口只在启用 `planner-adapter` 后注册。角色表和窗口接口需要 `Authorization: Bearer <token>`，token 来自 `planner-adapter.role-control-token-file`。路径可在该配置段改写。
+
+### GET /symmetric_pd/roles
+
+**监听端口**：Service Port
+
+返回当前角色分配、epoch 和 revision。
+
+### PUT /symmetric_pd/roles
+
+**监听端口**：Service Port
+
+按 compare-and-set 更新角色。请求体包含 `epoch`、`revision`、`expected` 和 `desired`。epoch 或 revision 过期时拒绝更新。
+
+### GET /symmetric_pd/backend/loads
+
+**监听端口**：Service Port
+
+返回各 worker 的负载、吞吐和完成请求计数。
+
+### GET /symmetric_pd/window
+
+**监听端口**：Service Port
+
+返回 `rs_planner` 一次决策使用的聚合窗口。
 
 ## 说明
 

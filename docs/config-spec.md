@@ -538,6 +538,33 @@ conductor:
 
 ---
 
+## planner-adapter
+
+The `planner-adapter` section exposes the role-control and load APIs consumed by `rs_planner`.
+
+```yaml
+planner-adapter:
+  enable: false
+  apply-role-changes: true
+  role-control-token-file: /path/to/role.token
+  window-path: /symmetric_pd/window
+  window-retention-secs: 3600
+  window-sample-secs: 1
+```
+
+| Key | Type | Description | Default / constraint |
+| --- | --- | --- | --- |
+| `planner-adapter.enable` | bool | Register `/symmetric_pd/*` and subscribe planner metrics | Omitted means enabled; template default:`false` |
+| `planner-adapter.apply-role-changes` | bool | Apply `PUT /symmetric_pd/roles` to the instance tables | Omitted means applied |
+| `planner-adapter.role-control-token-file` | string | Bearer token file for role and window APIs | Required for role control; missing file makes those APIs return 503 |
+| `planner-adapter.role-control-path` | string | Role registry path | Default:`/symmetric_pd/roles` |
+| `planner-adapter.backend-loads-path` | string | Per-worker load snapshot path | Default:`/symmetric_pd/backend/loads` |
+| `planner-adapter.window-path` | string | Aggregated decision window path | Default:`/symmetric_pd/window` |
+| `planner-adapter.window-retention-secs` | float | How long window samples are kept | Default:`3600` |
+| `planner-adapter.window-sample-secs` | float | Window sampling interval | Default:`1` |
+
+---
+
 ## scheduler-manager
 
 The `scheduler-manager` section configures request scheduling strategies for different instance roles, including SLO-based scheduling and remote scheduling.

@@ -93,6 +93,18 @@ const (
 	MetricKVCacheUsagePerc      string = "vllm:kv_cache_usage_perc"
 	MetricPromptTokensTotal     string = "vllm:prompt_tokens_total"
 	MetricGenerationTokensTotal string = "vllm:generation_tokens_total"
+	// MetricPrefixCacheHits counts the prompt tokens served from the engine's
+	// prefix cache. The adapter needs it to report uncached work: prompt tokens
+	// alone are the total, and the planner's cold-start share criterion needs
+	// the difference. vLLM exports the name with the "_total" suffix.
+	MetricPrefixCacheHits string = "vllm:prefix_cache_hits_total"
+	// MetricRequestSuccessTotal is the completed-request counter. vLLM exports
+	// it with a finished_reason label, so the adapter must sum every parallel
+	// series rather than read the first one.
+	MetricRequestSuccessTotal string = "vllm:request_success_total"
+	MetricTTFTSeconds         string = "vllm:time_to_first_token_seconds"
+	MetricTPOTSeconds         string = "vllm:time_per_output_token_seconds"
+	MetricE2ELatencySeconds   string = "vllm:e2e_request_latency_seconds"
 
 	FirstTokenLatencyMs   = "FirstTokenLatencyMs"
 	FirstDTokenLatencyMs  = "FirstDTokenLatencyMs"

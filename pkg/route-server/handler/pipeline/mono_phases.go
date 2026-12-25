@@ -56,6 +56,8 @@ const (
 	LayerwisePrepareRequest     = "layerwise_prepare_request"
 	KVPrepareRequest            = "set_kv_transfer_params"
 	VllmAscendPrepareRequest    = "vllm_ascend_prepare_request"
+	VllmMooncakePrefillPrepare  = "vllm_mooncake_prefill_prepare_request"
+	VllmMooncakeDecodePrepare   = "vllm_mooncake_decode_prepare_request"
 	RemoveMessages              = "remove_messages"
 
 	RegularPostPhase  = "regular_post_phase"
@@ -77,6 +79,8 @@ var (
 		LayerwisePrepareRequest:     PrepareLayerwiseRequestBody,
 		KVPrepareRequest:            PrepareRequestBodyWithKV,
 		VllmAscendPrepareRequest:    PrepareVllmAscendRequestBody,
+		VllmMooncakePrefillPrepare:  PrepareVllmMooncakePrefillRequestBody,
+		VllmMooncakeDecodePrepare:   PrepareVllmMooncakeDecodeRequestBody,
 		RemoveMessages:              RemoveMessageRequestBody,
 		CoordPrepareRequest:         PrepareCoordRequestBody,
 	}

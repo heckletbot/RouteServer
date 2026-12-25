@@ -66,6 +66,10 @@ func RunServerLoop(cfg *commoncfg.Config, managers *Managers) error {
 			cfg.ServerConfig.RateLimitCfg.NonReferenceAPIs.RequestsPerMinute)
 	}
 
+	if managers.plannerAdapter != nil {
+		managers.plannerAdapter.Register(engine)
+	}
+
 	err := registerInferEndPoints(cfg, handlers, engine)
 	if err != nil {
 		return err

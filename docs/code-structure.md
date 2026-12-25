@@ -27,12 +27,14 @@ RouteServer/
 │   │   ├── scheduler/                      # Scheduler implementation
 │   │   ├── apc/                            # Cache-aware scheduling
 │   │   ├── instances/                      # Local inference instance management
+│   │   ├── planneradapter/                 # HTTP adapter consumed by rs_planner
 │   │   ├── cluster/etcd/                   # ETCD cluster management implementation (state synchronization)
 │   │   ├── cluster/singleton/              # Standalone mode state management implementation
 │   │   └── metrics/                        # Metrics definitions
 │   │
 │   └── metrics-collector/                  # Standalone metrics collection service
 │
+├── rs_planner/                             # Online P/D role planner derived from evo planner
 ├── deploy/                                 # Deployment configuration, including deployment configuration templates and orchestrated inference pipelines
 └── e2etest/                                # End-to-end test cases
 ```

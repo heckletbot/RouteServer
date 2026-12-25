@@ -8,5 +8,12 @@ metrics:
   counter:
     - "vllm:generation_tokens_total"
     - "vllm:prompt_tokens_total"
+    - "vllm:request_success_total"
+    - "vllm:prefix_cache_hits_total"
+    - "vllm:prefix_cache_queries_total"
+  histogram:
+    - "vllm:time_to_first_token_seconds"
+    - "vllm:time_per_output_token_seconds"
+    - "vllm:e2e_request_latency_seconds"
 batch-size: 3
 max-concurrency: 100

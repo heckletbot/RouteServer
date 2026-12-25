@@ -43,6 +43,7 @@ import (
 	"route-server/pkg/common/openai"
 	"route-server/pkg/common/utils"
 	"route-server/pkg/route-server/metrics"
+	"route-server/pkg/route-server/planneradapter"
 	"route-server/pkg/route-server/scheduler"
 
 	"github.com/gin-gonic/gin"
@@ -75,6 +76,8 @@ type Manager interface {
 	Stop()
 	GetAllInstance() []*config.Route
 	GetAllInstanceStats() map[string]map[string]instance_metrics.WorkerStats
+	GetInstanceEndpoints() map[string]planneradapter.InstanceEndpoint
+	ApplyRoles(rolesByInstanceID map[string]string) error
 	SnapshotUnhealthyInstances()
 	GetCurrentStage() string
 	GetBroadCastURIWhitelist() []config.WhitelistEntry
@@ -245,9 +248,10 @@ func (m *InstanceManager) GetAllInstance() []*config.Route {
 	routesList := make([]*config.Route, 0, len(m.allInstances))
 	for _, instance := range m.allInstances {
 		routesList = append(routesList, &config.Route{
-			Role: instance.Stats.GetRole(),
-			Ip:   instance.IP,
-			Port: instance.Port,
+			Role:        instance.Stats.GetRole(),
+			Ip:          instance.IP,
+			Port:        instance.Port,
+			StaticInfos: instance.StaticInfos,
 		})
 	}
 	return routesList
@@ -971,7 +975,8 @@ func NewManager(rootCfg *config.Config, schedulerManager scheduler.Manager,
 		Duration: 30,
 	}
 	metrics.InitMetrics(&metricsCfg)
-	err := initMetricsRegistration(schedulerManager, monitorClient, rootCfg.ServerConfig.CoordRouting != nil)
+	err := initMetricsRegistration(schedulerManager, monitorClient, rootCfg.ServerConfig.CoordRouting != nil,
+		rootCfg.PlannerAdapterCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -1033,10 +1038,14 @@ func newInstanceManager(cfg config.InstanceManagerCfg, httpCfg config.HttpConfig
 	return instanceManager
 }
 
-func initMetricsRegistration(schedulerManager scheduler.Manager, monitor monitorclient.MonitorClient, coordEnabled bool) error {
+func initMetricsRegistration(schedulerManager scheduler.Manager, monitor monitorclient.MonitorClient,
+	coordEnabled bool, plannerCfg config.PlannerAdapterConfig) error {
 	needMetrics := schedulerManager.GetStatsRegistrations()
 	if coordEnabled {
 		appendCoordLoadMetrics(needMetrics)
+	}
+	for role, names := range planneradapter.MetricSubscriptions(plannerCfg) {
+		needMetrics[role] = unionMetricNames(needMetrics[role], names)
 	}
 	err := monitor.Init(needMetrics)
 	if err != nil {
@@ -1106,6 +1115,7 @@ func newInstance(id string, route config.Route, cfg *config.InstanceManagerCfg,
 	}
 
 	instance := client.NewInstance(id, instanceClient, instanceStats, route.Ip, route.Port)
+	instance.StaticInfos = route.StaticInfos
 
 	return instance, err
 }

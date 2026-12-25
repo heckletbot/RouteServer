@@ -86,6 +86,14 @@ func (sp *StreamDataProcessor) GetRawResBody() []byte {
 	if len(sp.lastLines) < 2 { // it means that this is an error response
 		return nil
 	}
+	// vLLM emits kv_transfer_params on the final content chunk, then a
+	// choices-empty usage chunk and [DONE]. lastLines[-2] is the usage chunk,
+	// so search backwards for the transfer metadata before falling back.
+	for i := len(sp.lastLines) - 1; i >= 0; i-- {
+		if strings.Contains(sp.lastLines[i], `"kv_transfer_params"`) {
+			return []byte(sp.lastLines[i])
+		}
+	}
 	return []byte(sp.lastLines[len(sp.lastLines)-2])
 }
 

@@ -111,6 +111,7 @@ func Test_getRoleInstanceSize(t *testing.T) {
 }
 
 func testConfig(insConfig *config.InstanceManagerCfg, isCandidate bool) *config.Config {
+	plannerOff := false
 	return &config.Config{
 		InstanceManagerCfg: *insConfig,
 		HttpConfig: config.HttpConfig{
@@ -124,6 +125,7 @@ func testConfig(insConfig *config.InstanceManagerCfg, isCandidate bool) *config.
 		ClusterCfg: config.ClusterConfig{
 			RoleCandidate: isCandidate,
 		},
+		PlannerAdapterCfg: config.PlannerAdapterConfig{Enable: &plannerOff},
 	}
 }
 
@@ -279,7 +281,8 @@ func TestMonitorRegistrationInit(t *testing.T) {
 func TestInitMetricsRegistrationAddsCoordLoadMetrics(t *testing.T) {
 	schedulerManager := testSchedulerManager(t, "100", constant.MetricNumRequestsRunning, "")
 	monitorClient := &TestMonitorClient{}
-	if err := initMetricsRegistration(schedulerManager, monitorClient, true); err != nil {
+	plannerOff := false
+	if err := initMetricsRegistration(schedulerManager, monitorClient, true, config.PlannerAdapterConfig{Enable: &plannerOff}); err != nil {
 		t.Fatalf("initMetricsRegistration() error = %v", err)
 	}
 
@@ -296,15 +299,67 @@ func TestInitMetricsRegistrationAddsCoordLoadMetrics(t *testing.T) {
 	}
 }
 
+func TestInitMetricsRegistrationAddsPlannerMetrics(t *testing.T) {
+	schedulerManager := testSchedulerManager(t, "100", "stat1", "")
+	monitorClient := &TestMonitorClient{}
+	enabled := true
+	plannerCfg := config.PlannerAdapterConfig{Enable: &enabled}
+	if err := initMetricsRegistration(schedulerManager, monitorClient, false, plannerCfg); err != nil {
+		t.Fatalf("initMetricsRegistration() error = %v", err)
+	}
+	for _, role := range []string{constant.Prefill, constant.Decode} {
+		got := monitorClient.metricsRegisters[role]
+		wants := []string{constant.MetricNumRequestsRunning, constant.MetricPromptTokensTotal,
+			constant.MetricGenerationTokensTotal, constant.MetricRequestSuccessTotal}
+		if role == constant.Prefill {
+			wants = append(wants, "stat1")
+		}
+		for _, want := range wants {
+			found := false
+			for _, name := range got {
+				if name == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s metrics = %v, missing %s", role, got, want)
+			}
+		}
+	}
+}
+
 func TestInitMetricsRegistrationLeavesStatsUnchangedWithoutCoord(t *testing.T) {
 	schedulerManager := testSchedulerManager(t, "100", "stat1,stat2", "")
 	monitorClient := &TestMonitorClient{}
-	if err := initMetricsRegistration(schedulerManager, monitorClient, false); err != nil {
+	plannerOff := false
+	if err := initMetricsRegistration(schedulerManager, monitorClient, false, config.PlannerAdapterConfig{Enable: &plannerOff}); err != nil {
 		t.Fatalf("initMetricsRegistration() error = %v", err)
 	}
 	want := schedulerManager.GetStatsRegistrations()
 	if !reflect.DeepEqual(monitorClient.metricsRegisters, want) {
 		t.Errorf("metrics = %v, want %v", monitorClient.metricsRegisters, want)
+	}
+}
+
+func TestInitMetricsRegistrationAddsPlannerMetricsWhenEnableOmitted(t *testing.T) {
+	schedulerManager := testSchedulerManager(t, "100", "stat1", "")
+	monitorClient := &TestMonitorClient{}
+	if err := initMetricsRegistration(schedulerManager, monitorClient, false, config.PlannerAdapterConfig{}); err != nil {
+		t.Fatalf("initMetricsRegistration() error = %v", err)
+	}
+	for _, role := range []string{constant.Prefill, constant.Decode} {
+		got := monitorClient.metricsRegisters[role]
+		found := false
+		for _, name := range got {
+			if name == constant.MetricPromptTokensTotal {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s metrics = %v, missing planner subscription", role, got)
+		}
 	}
 }
 
@@ -819,12 +874,14 @@ func GetTestInstanceManager(t *testing.T) *InstanceManager {
 		IdleConnTimeout:     100,
 	}
 
+	plannerOff := false
 	cfg := &config.Config{
 		HttpConfig:         httpCfg,
 		InstanceManagerCfg: *instCfg,
 		ClusterCfg: config.ClusterConfig{
 			RoleCandidate: true,
 		},
+		PlannerAdapterCfg: config.PlannerAdapterConfig{Enable: &plannerOff},
 	}
 	testInstanceManager, err := NewManager(cfg, roundRobinSchedulerManager(t), monitorClient, utils.NewRegularMessageCenter())
 	if err != nil {
@@ -1844,7 +1901,7 @@ func NewManagerWithInstance(rootCfg *config.Config, schedulerManager scheduler.M
 		Duration: 30,
 	}
 	metrics.InitMetrics(&metricsCfg)
-	err := initMetricsRegistration(schedulerManager, monitorClient, rootCfg.ServerConfig.CoordRouting != nil)
+	err := initMetricsRegistration(schedulerManager, monitorClient, rootCfg.ServerConfig.CoordRouting != nil, rootCfg.PlannerAdapterCfg)
 	if err != nil {
 		return nil, err
 	}
