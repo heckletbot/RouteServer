@@ -124,7 +124,9 @@ server:
 
 `coord-routing` 是可选项。只有本节和 pipeline 里的 `CoordRoute` 阶段同时存在才开启；只写其中一个，启动失败。没有结构体标签默认值：没写的数字是 0，半填的配置在启动期失败，而不是悄悄变成永不命中。
 
-恰好一个角色空闲，且 prompt 长度落在该角色窗口内时，请求由那个空闲 worker 整段服务。`*-hybrid-max-input-tokens: 0` 表示该角色不参与本地路由，此时对应的 `*-local-min-input-tokens` 必须为 0。被关掉的角色仍参与失衡判断：它的 worker 只按空闲阈值区分忙闲。该角色的 `*-hybrid-max-inflight` 可以为 0；这个 0 不是占槽上限，也不会把该角色算成全忙。长度为 0 的 prompt 仍走原来的 PD。decode 下限配 0 时，实际命中区间是 `(0, 1024]`。
+恰好一个角色空闲，且未命中 token 落在该角色窗口内时，请求由那个空闲 worker 整段服务，后续的 prefill 与 decode 拆分不再执行。未命中 token 是 token 数减去该 worker 的总前缀命中；总命中是 Disk，已经包含更快的层，各层不相加。token 数来自 `conductor.token-source`：`render` 请求 `/v1/chat/completions/render`，`tokenize` 请求 `POST /tokenize`。没有 query 结果时按整段 token 数比较。请求没有这组 token 时长度为 0，仍走 PD。某一侧要算作全忙，这一侧必须有 worker，且每个 worker 的快照都未过期、其中没有空闲 worker。角色不是 prefill 或 decode 的 worker 不参与判断。`*-hybrid-max-input-tokens: 0` 表示该角色不参与本地路由，此时对应的 `*-local-min-input-tokens` 必须为 0。被关掉的角色仍参与失衡判断：它的 worker 只按空闲阈值区分忙闲。该角色的 `*-hybrid-max-inflight` 可以为 0；这个 0 不是占槽上限，也不会把该角色算成全忙。decode 下限配 0 时，实际命中区间是 `(0, 1024]`。
+
+`prefill_schedule`、`prefill_execute`、`decode_schedule`、`decode_execute` 都要能顺着 `dependsOn` 到达 `CoordRoute` 阶段的 `name`。`prefill_execute` 使用 `coord_prepare_request`、`coord_post_response`、`coord_post_phase`，并且不挂 `prefill_prepare_request`、`prefill_stream_prepare_request`、`prefill_post_response`、`prefill_stream_post_response`、`check_kv_transfer_params`。`decode_schedule` 的 `skip_policy` 是 `skip_if_coord_local`，它的 `stage_name` 与 `decode_execute` 相同且不为空。少任何一处，启动失败。
 
 旧键 `local-min-input-tokens` 会在启动时报错。改用下面的分角色下限。
 
@@ -490,6 +492,48 @@ apc-manager:
 | `apc-manager.strategies.hash.max-entries` | int | 缓存条目数上限 | 模板默认值：`32768` |
 | `apc-manager.strategies.hash.max-memory-mb` | int | APC 缓存的最大内存占用，单位 MB | 模板默认值：`512` |
 | `apc-manager.strategies.hash.cache-ttl-sec` | int | 缓存条目 TTL，单位秒 | 模板默认值：`3600`（1 小时） |
+
+---
+
+## conductor
+
+`conductor` 段配置可选的 [Mooncake Conductor](https://github.com/kvcache-ai/Mooncake) 集成。
+启用后，RouteServer 构建前缀命中查询客户端。推理实例自己向 Conductor 公布 KV cache，RouteServer 不调用 `/register` 或 `/unregister`。
+Conductor 维护已公布实例的 KV cache block 索引，回答每个实例已经持有多长的前缀。
+
+查询通过仅监听 ops 端口的诊断接口暴露：
+
+```
+POST /internal/conductor/query
+Content-Type: application/json
+
+{"model":"qwen3-0.6b","token_ids":[1,2,3,4],"cache_salt":"可选"}
+```
+
+响应给出每个实例的 `device`、`cpu_local`、`cpu_share`、`disk` 累计命中。集成未启用时该接口不存在。
+
+```yaml
+conductor:
+  enabled: false
+  base-url: http://127.0.0.1:13333
+  request-timeout-ms: 1000
+  query-timeout-ms: 100
+  retry-interval-ms: 30000
+  block-size: 128
+  register-roles: prefill
+  token-source: render
+```
+
+| 参数 | 类型 | 说明 | 约束 |
+| --- | --- | --- | --- |
+| `conductor.enabled` | bool | 启用 Conductor 前缀命中查询 | 默认值：`false`；模板默认值：`false` |
+| `conductor.base-url` | string | Conductor 服务的绝对 HTTP(S) URL | 默认值：`http://127.0.0.1:13333`。必须包含 scheme 与 host，不能带 userinfo、query 或 fragment |
+| `conductor.request-timeout-ms` | int | 保留的超时配置。RouteServer 不调用 `/register` 或 `/unregister` | 默认值：`1000`；`0` 表示使用默认值，负数报错 |
+| `conductor.query-timeout-ms` | int | 单次 `/query` 的超时。该调用位于请求路径上，应保持较短 | 默认值：`100`；`0` 表示使用默认值，负数报错 |
+| `conductor.retry-interval-ms` | int | 保留的重试周期。RouteServer 不重试注册 | 默认值：`30000`；`0` 表示使用默认值，负数报错 |
+| `conductor.block-size` | int | 前缀查询切块用的 KV cache block size | 默认值：`128`。**必须与推理实例实际值一致**；混合注意力模型可能是 `1024` |
+| `conductor.register-roles` | string | 保留的角色列表，逗号分隔；空值等价于 `prefill`。RouteServer 不按该字段注册实例 | 允许值：`prefill`、`decode`；未知角色启动报错 |
+| `conductor.token-source` | string | 聊天请求取 token id 的接口 | `render` 或 `tokenize`。空值等价于 `render`。其他值启动报错。`tokenize` 的请求体只保留分词字段 |
 
 ---
 

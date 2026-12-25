@@ -47,8 +47,7 @@ func newCoordRoutePhase() Phase {
 
 // Configure injects the inputs resolved from the server config and pipeline at
 // startup, so a request only does the work of a decision. loadSource is the
-// prefill schedule phase: the phase runs its request-load estimator instead of
-// keeping a second request_load list that could drift away from it.
+// prefill schedule phase that receives the chosen worker.
 func (p *CoordRoutePhase) Configure(params coord_disaggregation.Params, strategy coord_disaggregation.Strategy, loadSource *SchedulePhase) {
 	p.params = params
 	p.strategy = strategy
@@ -58,8 +57,16 @@ func (p *CoordRoutePhase) Configure(params coord_disaggregation.Params, strategy
 func (p *CoordRoutePhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 	start := time.Now()
 
-	p.loadSource.InitRequestLoad(ctx, p.SpanName())
-	promptTokens := ctx.GetSubRequests(p.SpanName()).GetPromptTokenCount()
+	// The window compares rendered token ids. Without them the length is 0, and
+	// a zero-length prompt stays on PD.
+	var promptTokens int32
+	var tokensFor func(string) int32
+	if rendered := ctx.RequestContext.RenderedPrompt; rendered != nil {
+		promptTokens = rendered.TokenCount()
+		if rendered.Queried {
+			tokensFor = rendered.WorkFor
+		}
+	}
 
 	router := coord_disaggregation.NewRouter(
 		p.params,
@@ -70,6 +77,7 @@ func (p *CoordRoutePhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 	decision := router.Route(coord_disaggregation.RouteRequest{
 		RequestID:           ctx.RequestId(),
 		PromptTokens:        promptTokens,
+		TokensFor:           tokensFor,
 		HasKVTransferParams: ctx.RequestContext.ParsedRequest.KvTransferParams != nil,
 	})
 
@@ -81,9 +89,17 @@ func (p *CoordRoutePhase) ExecutePhase(ctx *PipelineContext) *errs.RSError {
 		ctx.RequestContext.InferMsg.SetInstance(constant.Prefill, decision.WorkerID)
 	}
 
-	logger.Log().Infof("coord-route: request %s mode=%s fallback=%q worker=%q role=%q strategy=%s prompt_tokens=%d cost_ms=%.3f",
+	computeTokens := promptTokens
+	if decision.WorkerID != "" && ctx.RequestContext.RenderedPrompt != nil {
+		computeTokens = ctx.RequestContext.RenderedPrompt.WorkFor(decision.WorkerID)
+	}
+	basis := "tokens"
+	if tokensFor != nil {
+		basis = "unmatched"
+	}
+	logger.Log().Infof("coord-route: request %s mode=%s fallback=%q worker=%q role=%q strategy=%s basis=%s tokens=%d compute_tokens=%d cost_ms=%.3f",
 		ctx.RequestId(), decision.Mode, decision.Fallback, decision.WorkerID, decision.Role,
-		decision.Strategy, promptTokens, float64(time.Since(start).Microseconds())/1000)
+		decision.Strategy, basis, promptTokens, computeTokens, float64(time.Since(start).Microseconds())/1000)
 
 	return nil
 }

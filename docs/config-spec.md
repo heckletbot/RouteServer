@@ -124,7 +124,9 @@ server:
 
 `coord-routing` is optional. It is on only when this section and a pipeline `CoordRoute` phase are both present. Either one alone fails startup. There are no struct-tag defaults: an omitted number is zero, and a half-filled section fails startup instead of never matching.
 
-A request is served on one idle worker only when exactly one role is idle and the prompt length falls inside that role's window. `*-hybrid-max-input-tokens: 0` disables local routing for that role, and the matching `*-local-min-input-tokens` must then be 0. The disabled role still takes part in the imbalance check: its workers are idle or busy from the idle thresholds alone. `*-hybrid-max-inflight` may be 0 for that role; the zero cap is not a reservation limit and does not mark the role busy. A prompt of 0 tokens stays on the regular PD path. The decode minimum of 0 therefore matches lengths `(0, 1024]`.
+A request is served on one idle worker only when exactly one role is idle and the unmatched token count falls inside that role's window. That local route does not continue into the split prefill and decode stages. Unmatched tokens are the token count minus that worker's total prefix hit. The total hit is Disk, which already includes the faster tiers, so the tiers are not added. The token count comes from `conductor.token-source`: `render` calls `/v1/chat/completions/render`, and `tokenize` calls `POST /tokenize`. Without a query result the comparison uses the full token count. A request without those token ids has length 0 and stays on PD. A role counts as entirely busy only when it has workers, every snapshot is fresh, and none of those workers are idle. Workers whose role is neither prefill nor decode are left out of the check. `*-hybrid-max-input-tokens: 0` disables local routing for that role, and the matching `*-local-min-input-tokens` must then be 0. The disabled role still takes part in the imbalance check: its workers are idle or busy from the idle thresholds alone. `*-hybrid-max-inflight` may be 0 for that role; the zero cap is not a reservation limit and does not mark the role busy. The decode minimum of 0 therefore matches lengths `(0, 1024]`.
+
+`prefill_schedule`, `prefill_execute`, `decode_schedule`, and `decode_execute` must reach the `CoordRoute` phase `name` through `dependsOn`. `prefill_execute` uses `coord_prepare_request`, `coord_post_response`, and `coord_post_phase`, and does not also use `prefill_prepare_request`, `prefill_stream_prepare_request`, `prefill_post_response`, `prefill_stream_post_response`, or `check_kv_transfer_params`. `decode_schedule` sets `skip_policy` to `skip_if_coord_local`, and its `stage_name` is the same non-empty name as `decode_execute`. Startup fails when any of these is missing.
 
 The old key `local-min-input-tokens` is rejected at startup. Use the per-role minimums below.
 
@@ -489,6 +491,50 @@ apc-manager:
 | `apc-manager.strategies.hash.max-entries`      | int   | Maximum number of cache entries                                                                                         | Template default:`32768`         |
 | `apc-manager.strategies.hash.max-memory-mb`    | int   | Maximum memory usage for the APC cache in MB                                                                            | Template default:`512`           |
 | `apc-manager.strategies.hash.cache-ttl-sec`    | int   | Cache entry TTL in seconds                                                                                              | Template default:`3600` (1 hour) |
+
+---
+
+## conductor
+
+The `conductor` section configures the optional [Mooncake Conductor](https://github.com/kvcache-ai/Mooncake) integration.
+When enabled, RouteServer builds a prefix-cache hit query client. Inference instances publish their own
+KV cache to Conductor. RouteServer does not call `/register` or `/unregister`. Conductor indexes the KV
+cache blocks those instances publish and answers which prefix each instance already holds.
+
+The query is exposed as an ops-only diagnostics endpoint on the RouteServer ops port:
+
+```
+POST /internal/conductor/query
+Content-Type: application/json
+
+{"model":"qwen3-0.6b","token_ids":[1,2,3,4],"cache_salt":"optional"}
+```
+
+The response reports the cumulative `device`, `cpu_local`, `cpu_share` and `disk` hits per instance.
+Instances that are not manageable by Conductor, or a disabled integration, make the endpoint unavailable.
+
+```yaml
+conductor:
+  enabled: false
+  base-url: http://127.0.0.1:13333
+  request-timeout-ms: 1000
+  query-timeout-ms: 100
+  retry-interval-ms: 30000
+  block-size: 128
+  register-roles: prefill
+  token-source: render
+```
+
+| Parameter                    | Type   | Description                                                                                          | Constraints                                                                                  |
+| ---------------------------- | ------ | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `conductor.enabled`          | bool   | Enable Conductor prefix-hit queries                                                                   | Default:`false`; Template default:`false`                                                    |
+| `conductor.base-url`         | string | Absolute HTTP(S) URL of the Conductor service                                                        | Default:`http://127.0.0.1:13333`. Must include scheme and host, and must not carry userinfo, query or fragment |
+| `conductor.request-timeout-ms` | int  | Retained timeout. RouteServer does not call `/register` or `/unregister`                             | Default:`1000`; `0` uses the default, negative values are rejected                           |
+| `conductor.query-timeout-ms` | int    | Timeout of one `/query` call. Keep it short because the call sits on the request path                 | Default:`100`; `0` uses the default, negative values are rejected                            |
+| `conductor.retry-interval-ms` | int   | Retained retry period. RouteServer does not retry registration                                       | Default:`30000`; `0` uses the default, negative values are rejected                          |
+| `conductor.block-size`       | int    | KV cache block size used when splitting a prefix query                                                | Default:`128`. **Must equal the inference engine's actual block size**; mixed-attention models may use `1024` |
+| `conductor.register-roles`   | string | Retained role list. Empty means `prefill`. RouteServer does not register instances from this field   | Allowed values:`prefill`,`decode`; unknown roles fail startup                               |
+| `conductor.token-source`     | string | Endpoint that turns a chat request into token ids                                                    | `render` or `tokenize`. Empty means `render`. Any other value fails startup. `tokenize` sends only the tokenization fields |
 
 ---
 

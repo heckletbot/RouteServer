@@ -427,6 +427,9 @@ func (p *Pipeline) preparePipeline(ctx *PipelineContext) *errs.RSError {
 	if errRS := p.preparePhase.ExecutePhase(ctx); errRS != nil {
 		return errRS
 	}
+	if p.isMain {
+		resolveRenderedPrompt(ctx)
+	}
 	return nil
 }
 
@@ -448,6 +451,18 @@ func (p *Pipeline) schedulePhaseFor(instanceType string) *SchedulePhase {
 		schedulePhase, ok := phase.(*SchedulePhase)
 		if ok && schedulePhase.targetInstanceType == instanceType {
 			return schedulePhase
+		}
+	}
+	return nil
+}
+
+// executePhaseFor returns the execute phase of one instance role, or nil when
+// the pipeline does not execute that role.
+func (p *Pipeline) executePhaseFor(instanceType string) *MonoRequestPhase {
+	for _, phase := range p.phases {
+		executePhase, ok := phase.(*MonoRequestPhase)
+		if ok && executePhase.relatedInstanceType == instanceType {
+			return executePhase
 		}
 	}
 	return nil
