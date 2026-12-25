@@ -104,9 +104,15 @@ type Manager interface {
 	UpdateConfig(requestType string, config map[string]string) error
 	MinStatsSyncInterval() int64
 	// DispatchRequest give optimal top-k instance id of target request type.
-	// this is thread-safe
+	// this is thread-safe.
+	//
+	// insAllowMap is the per-request instance allow map (e.g. a gateway
+	// endpoint-subset hint): nil means no restriction, an empty map means
+	// nothing is allowed. It is handed to the algorithm as-is, next to the
+	// blacklist.
 	DispatchRequest(reqCtx context.Context, request utils.GenerateRequest, params map[string]string,
-		tracer trace.RequestTracer, blackID string, remoteRequestInfo RemoteRequestInfo) (*ScheduleResponse, error)
+		insAllowMap map[string]interface{}, tracer trace.RequestTracer, blackID string,
+		remoteRequestInfo RemoteRequestInfo) (*ScheduleResponse, error)
 	OnRequestEvent(workerId string, workerBootId string, events []*utils.RequestEventMsg)
 	GetStatsRegistrations() map[string][]string
 	ClearAlgorithmLoadsAndEvents()
@@ -720,7 +726,8 @@ func (s *SchedulersManager) MinStatsSyncInterval() int64 {
 }
 
 func (s *SchedulersManager) DispatchRequest(reqCtx context.Context, request utils.GenerateRequest,
-	params map[string]string, tracer trace.RequestTracer, blackId string, remoteRequestInfo RemoteRequestInfo) (*ScheduleResponse, error) {
+	params map[string]string, insAllowMap map[string]interface{}, tracer trace.RequestTracer,
+	blackId string, remoteRequestInfo RemoteRequestInfo) (*ScheduleResponse, error) {
 	if !s.shouldServe.Load() {
 		return nil, fmt.Errorf("scheduler is stopping, reject new requests")
 	}
@@ -749,13 +756,13 @@ func (s *SchedulersManager) DispatchRequest(reqCtx context.Context, request util
 		s.insIdLookupMutex.RUnlock()
 	}
 
-	res, err := s.doDispatch(reqCtx, request, params, tracer, blackId)
+	res, err := s.doDispatch(reqCtx, request, params, insAllowMap, tracer, blackId)
 
 	// worker only maintains FallbackAlgo stats(See UpdateFallbackAlgoStats), it doesn't UpdateStats for Algorithm(e.g. ABC6).
 	// Cause requests will be dispatched to leader, only if leader throws error, then worker falls back to FallbackAlgo and do it locally.
 	if err != nil {
 		if remoteRequestInfo.IsLocal {
-			return s.doFallbackDispatch(request, params, err, blackId)
+			return s.doFallbackDispatch(request, params, insAllowMap, err, blackId)
 		}
 		return nil, err
 	}
@@ -812,7 +819,8 @@ func (s *SchedulersManager) mergeEtcdFailureBlacklist(reqType string, insBlackMa
 
 // return insId, sloTag, skip by blacklist or not, error
 func (s *SchedulersManager) doFallbackDispatch(request utils.GenerateRequest,
-	params map[string]string, err error, blackId string) (*ScheduleResponse, error) {
+	params map[string]string, insAllowMap map[string]interface{}, err error,
+	blackId string) (*ScheduleResponse, error) {
 	reqType := request.GetType()
 	tagLookUp, exists := s.roleLookUp[reqType]
 	if !exists {
@@ -883,7 +891,8 @@ func (s *SchedulersManager) doFallbackDispatch(request utils.GenerateRequest,
 		}
 	}
 
-	fallbackRes, _, fallbackErr := fallbackAlgo.DispatchRequest(request, params, insBlackMapOfSloTag)
+	fallbackRes, _, fallbackErr := fallbackAlgo.DispatchRequest(request, params,
+		insBlackMapOfSloTag, insAllowMap)
 
 	res := &ScheduleResponse{
 		Result:  fallbackRes,
@@ -913,19 +922,21 @@ func (s *SchedulersManager) doFallbackDispatch(request utils.GenerateRequest,
 
 // only leader do dispatch locally
 func (s *SchedulersManager) doDispatch(reqCtx context.Context, request utils.GenerateRequest,
-	params map[string]string, tracer trace.RequestTracer, blackId string) (*ScheduleResponse, error) {
+	params map[string]string, insAllowMap map[string]interface{}, tracer trace.RequestTracer,
+	blackId string) (*ScheduleResponse, error) {
 	local, err := s.shouldDispatchLocally()
 	if err != nil {
 		return nil, err
 	}
 	if local {
-		return s.dispatchLocally(request, params, blackId)
+		return s.dispatchLocally(request, params, insAllowMap, blackId)
 	}
-	return s.remoteScheduler.Schedule(request, reqCtx, params, tracer, blackId, s.workerId, s.workerBootId)
+	return s.remoteScheduler.Schedule(request, reqCtx, params, insAllowMap, tracer, blackId, s.workerId, s.workerBootId)
 }
 
 // only leader do dispatch locally
-func (s *SchedulersManager) dispatchLocally(request utils.GenerateRequest, params map[string]string, blackId string) (*ScheduleResponse, error) {
+func (s *SchedulersManager) dispatchLocally(request utils.GenerateRequest, params map[string]string,
+	insAllowMap map[string]interface{}, blackId string) (*ScheduleResponse, error) {
 	reqType := request.GetType()
 	tagLookUp, exists := s.roleLookUp[reqType]
 	if !exists {
@@ -958,7 +969,7 @@ func (s *SchedulersManager) dispatchLocally(request utils.GenerateRequest, param
 		return nil, err
 	}
 
-	insId, skipped, err := ctx.Algorithm.DispatchRequest(request, params, insBlackMap)
+	insId, skipped, err := ctx.Algorithm.DispatchRequest(request, params, insBlackMap, insAllowMap)
 	res := &ScheduleResponse{
 		Result:  insId,
 		SLOTag:  sloTag,

@@ -125,18 +125,23 @@ func NewPipelineInfer(instanceMgr instances.Manager, schedulerMgr scheduler.Mana
 }
 
 func (pi *PipelineInfer) CompletionsInfer(ctx *gin.Context) {
-	pipelineCtx := NewPipelineContext(ctx, pi)
+	pipelineCtx := NewPipelineContext(&GinRequestSource{Ctx: ctx}, pi)
 	pi.doInfer(pipelineCtx)
 }
 
 func (pi *PipelineInfer) ChatCompletionsInfer(ctx *gin.Context) {
-	pipelineCtx := NewPipelineContext(ctx, pi)
+	pipelineCtx := NewPipelineContext(&GinRequestSource{Ctx: ctx}, pi)
 	pi.doInfer(pipelineCtx)
 }
 
 // MessagesInfer handles the Anthropic /v1/messages endpoint through the pipeline.
 func (pi *PipelineInfer) MessagesInfer(ctx *gin.Context) {
-	pipelineCtx := NewPipelineContext(ctx, pi)
+	pipelineCtx := NewPipelineContext(&GinRequestSource{Ctx: ctx}, pi)
+	pi.doInfer(pipelineCtx)
+}
+
+func (pi *PipelineInfer) GrpcInfer(src RequestSource) {
+	pipelineCtx := NewPipelineContext(src, pi)
 	pi.doInfer(pipelineCtx)
 }
 
@@ -190,7 +195,7 @@ func (pi *PipelineInfer) TestInstance(ctx *gin.Context, path string, isChat bool
 		SkipFlags: map[string]string{},
 	}
 
-	pipelineCtx := NewPipelineContext(ctx, pi)
+	pipelineCtx := NewPipelineContext(&GinRequestSource{Ctx: ctx}, pi)
 	pipelineCtx.RequestContext.InferMsg = inferMsg
 	pi.doInfer(pipelineCtx)
 
@@ -215,18 +220,35 @@ func (pi *PipelineInfer) TestInstance(ctx *gin.Context, path string, isChat bool
 
 func (pi *PipelineInfer) doInfer(ctx *PipelineContext) {
 	if ctx == nil {
-		logger.Log().Warnf("pipeline doInfer called with nil pipeline context")
+		logger.Log().Warnf("pipeline DoInfer called with nil pipeline context")
 		return
 	}
-	if ctx.ClientGinCtx == nil {
-		logger.Log().Warnf("pipeline doInfer called with nil gin context")
+	if ctx.ReqSource == nil {
+		logger.Log().Warnf("pipeline DoInfer called with nil request source")
 		return
 	}
 
-	if ctx.ClientGinCtx == nil || ctx.ClientGinCtx.Request == nil {
-		ctx.ClientGinCtx.JSON(errs.EmptyReqErr.Status, errs.EmptyReqErr.Json())
+	if ctx.ReqSource.HTTPRequest() == nil {
+		emptyReqErr := errs.NewRSMaError(errs.EmptyReqErr.BuildArgs(), constant.StagePrepare)
+		// Write the request-level error symmetrically per transport. This
+		// branch returns without ExecutePipeline, so InferFailPhase never
+		// runs — the response must be written here.
+		switch ctx.ReqSource.Type() {
+		case GRPCRequest:
+			if stream := ctx.GrpcStream(); stream != nil {
+				resp := handler.BuildScheduleResponse(nil, nil, errs.EmptyReqErr.Status, emptyReqErr.Error())
+				if sendErr := stream.Send(resp); sendErr != nil {
+					logger.Log().Errorf("failed to send immediate response for empty request [%s]: %v",
+						ctx.RequestId(), sendErr)
+				}
+			}
+		default:
+			if ginCtx := ctx.GinContext(); ginCtx != nil {
+				ginCtx.JSON(emptyReqErr.MaErr.Status, emptyReqErr.MaErr.Json())
+			}
+		}
 		metrics.RecordFailedRequestStatus(strconv.Itoa(errs.EmptyReqErr.Status), ctx.RequestPath())
-		ctx.SetError(errs.NewRSMaError(errs.EmptyReqErr.BuildArgs(), constant.StagePrepare), nil)
+		ctx.SetError(emptyReqErr, nil)
 		return
 	}
 

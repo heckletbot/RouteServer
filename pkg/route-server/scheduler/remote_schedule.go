@@ -108,12 +108,23 @@ func (rs *RemoteScheduler) ShouldDispatchLocally() (bool, error) {
 }
 
 func (rs *RemoteScheduler) Schedule(request utils.GenerateRequest, ctx context.Context,
-	params map[string]string, tracer trace.RequestTracer, blackId string, workerId string, workerBootId string) (*ScheduleResponse, error) {
+	params map[string]string, insAllowMap map[string]interface{}, tracer trace.RequestTracer,
+	blackId string, workerId string, workerBootId string) (*ScheduleResponse, error) {
+
+	// The wire format keeps the ids as a list; nil and empty stay distinguishable.
+	var allowIDs []string
+	if insAllowMap != nil {
+		allowIDs = make([]string, 0, len(insAllowMap))
+		for id := range insAllowMap {
+			allowIDs = append(allowIDs, id)
+		}
+	}
 
 	remoteRequest := RemoteScheduleRequest{
 		Request:       utils.WrapRequest(request, rs.cfg.NeedContent),
 		PreInstanceId: blackId,
 		Params:        params,
+		AllowIDs:      allowIDs,
 		WorkerId:      workerId,
 		WorkerBootId:  workerBootId,
 	}
@@ -143,8 +154,12 @@ type RemoteScheduleRequest struct {
 	// PreInstanceId is used to avoid pd link down during choosing decode instance, it is nil when prefill
 	PreInstanceId string            `json:"pre_id,omitempty"`
 	Params        map[string]string `json:"params,omitempty"`
-	WorkerId      string            `json:"worker_id,omitempty"`
-	WorkerBootId  string            `json:"boot_id,omitempty"`
+	// AllowIDs is the per-request instance allow list (e.g. from a gateway
+	// endpoint-subset hint). nil means "no restriction", [] means "nothing
+	// allowed"; the field has no omitempty so the two survive the JSON round trip.
+	AllowIDs     []string `json:"allow_ids"`
+	WorkerId     string   `json:"worker_id,omitempty"`
+	WorkerBootId string   `json:"boot_id,omitempty"`
 
 	PromptKey string `json:"prompt_key,omitempty"` // Used for apc scheduling, promptKey is calculated by worker itself
 }

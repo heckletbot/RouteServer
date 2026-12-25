@@ -21,9 +21,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"route-server/pkg/common/anthropic"
 	"route-server/pkg/common/constant"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestTryParseErrFromStreamResponse(t *testing.T) {
@@ -266,6 +267,23 @@ func Test_tryParseErrFromOmini(t *testing.T) {
 			got, got1 := tryParseErrFromOmini(tt.args.statusCode, tt.args.body)
 			assert.Equalf(t, tt.want, got, "tryParseErrFromOmini(%v, %v)", tt.args.statusCode, tt.args.body)
 			assert.Equalf(t, tt.want1, got1, "tryParseErrFromOmini(%v, %v)", tt.args.statusCode, tt.args.body)
+		})
+	}
+}
+
+func TestTrimSSEFrame(t *testing.T) {
+	tests := []struct {
+		name  string
+		frame string
+		want  string
+	}{
+		{"lf frame", "data: {\"a\":1}\n\n", "{\"a\":1}"},
+		{"crlf frame", "data: {\"a\":1}\r\n\r\n", "{\"a\":1}"},
+		{"no prefix", "{\"a\":1}", "{\"a\":1}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, string(TrimSSEFrame([]byte(tt.frame))))
 		})
 	}
 }

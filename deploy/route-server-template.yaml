@@ -4,6 +4,12 @@ server:
   name: <name>
   infer-mode: PD
   inference-module-type: v0
+  # Used by PD-Sidecar. Empty header names use the defaults in RouteServer.
+  sidecar:
+    decode-endpoint: "127.0.0.1:8000"
+    # prefill-header: x-prefiller-host-port
+    # decode-header: x-gateway-destination-endpoint
+    # failure-stage-header: x-rs-failed-stage
   v1-stream-writing-enabled: true
   client-write-timeout-ms: 0
   max-request-body-size-mb: 0  # Request body size limit in MB; 0 means no limit
@@ -84,6 +90,18 @@ instance-manager:
     - prefill
     - decode
   instance-client-type: vllm
+  # GIE instance discovery: watch an InferencePool and its Pods instead of relying
+  # on the configmap topology. Needs an etcd cluster backend (the configmap backend
+  # cannot persist discovered instances) and the RBAC in deploy/gie/rbac.yaml.
+  k8s-source:
+    enabled: false
+    pool-name: <inference-pool-name>
+    pool-namespace: <namespace>
+    # Pod label carrying the RS role; the GIE InferencePool spec has no role field.
+    role-label-key: route-server.io/role
+    role-default: decode
+    resync-period-ms: 30000
+    debounce-ms: 100
   health-check-config:
     event-threshold-interval-ms: 1000
     probe-infer-request-timeout-ms: 10000

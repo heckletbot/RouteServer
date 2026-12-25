@@ -136,7 +136,7 @@ func TestNewManager(t *testing.T) {
 	res, err := manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Prefill,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	if err != nil {
 		t.Errorf("dispatch P failed")
 	}
@@ -147,7 +147,7 @@ func TestNewManager(t *testing.T) {
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "2",
 		reqType: constant.Prefill,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	if err != nil {
 		t.Errorf("dispatch P failed")
 	}
@@ -158,7 +158,7 @@ func TestNewManager(t *testing.T) {
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "3",
 		reqType: constant.Decode,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	if err != nil {
 		t.Errorf("dispatch D failed")
 	}
@@ -199,12 +199,12 @@ func TestNewManager(t *testing.T) {
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Prefill,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "p_node1", res.Result)
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Decode,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "", res.Result)
 	assert.Equal(t, 1, len(pAlgo.instances))
 	assert.Equal(t, 0, len(dAlgo.instances))
@@ -227,12 +227,12 @@ func TestNewManager(t *testing.T) {
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Prefill,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "", res.Result)
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Decode,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "d_node1", res.Result)
 	assert.Equal(t, 0, len(pAlgo.instances))
 	assert.Equal(t, 1, len(dAlgo.instances))
@@ -271,12 +271,12 @@ func TestNewManager(t *testing.T) {
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Prefill,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "", res.Result)
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Decode,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "d_node1", res.Result)
 	assert.Equal(t, 0, len(pAlgo.instances))
 	assert.Equal(t, 1, len(dAlgo.instances))
@@ -286,12 +286,12 @@ func TestNewManager(t *testing.T) {
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Prefill,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "", res.Result)
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Decode,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, "", res.Result)
 	assert.Equal(t, 0, len(pAlgo.instances))
 	assert.Equal(t, 0, len(dAlgo.instances))
@@ -383,7 +383,7 @@ func TestFallbackSchedule(t *testing.T) {
 	res, err := manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "1",
 		reqType: constant.Prefill,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	if err != nil {
 		t.Errorf("dispatch P failed")
 	}
@@ -394,7 +394,7 @@ func TestFallbackSchedule(t *testing.T) {
 	res, err = manager.DispatchRequest(context.Background(), &TestReq{
 		reqId:   "2",
 		reqType: constant.Decode,
-	}, make(map[string]string), nil, "", RemoteRequestInfo{IsLocal: true})
+	}, make(map[string]string), nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	if err != nil {
 		t.Errorf("dispatch D failed")
 	}
@@ -522,7 +522,7 @@ func TestFallbackDispatchWithSLOFallback(t *testing.T) {
 		},
 	}
 
-	resp, err := mgr.DispatchRequest(context.Background(), reqSilver, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err := mgr.DispatchRequest(context.Background(), reqSilver, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Nil(t, err)
 	assert.Equal(t, "node_silver", resp.Result, "Should fallback to Silver node")
 	assert.Equal(t, "Silver", resp.SLOTag, "Response should carry correct SLO tag even in fallback")
@@ -536,7 +536,7 @@ func TestFallbackDispatchWithSLOFallback(t *testing.T) {
 		},
 	}
 
-	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Nil(t, err)
 	assert.Equal(t, "node_gold", resp.Result, "Should fallback to Gold node")
 	assert.Equal(t, "Gold", resp.SLOTag)
@@ -547,12 +547,12 @@ func TestFallbackDispatchWithSLOFallback(t *testing.T) {
 		reqType: constant.Prefill,
 	}
 
-	resp, err = mgr.DispatchRequest(context.Background(), reqDefault, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err = mgr.DispatchRequest(context.Background(), reqDefault, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Nil(t, err)
 	assert.Contains(t, "node_gold", resp.Result, "Should fallback to Gold node")
 	assert.Equal(t, "Gold", resp.SLOTag)
 
-	resp, err = mgr.DispatchRequest(context.Background(), reqDefault, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err = mgr.DispatchRequest(context.Background(), reqDefault, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Nil(t, err)
 	assert.Contains(t, "node_gold", resp.Result, "Should fallback to Gold node")
 	assert.Equal(t, "Gold", resp.SLOTag)
@@ -562,7 +562,7 @@ func TestFallbackDispatchWithSLOFallback(t *testing.T) {
 		reqId:   "req_unknown",
 		reqType: constant.UnKnownReason,
 	}
-	resp, err = mgr.DispatchRequest(context.Background(), reqUnknown, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err = mgr.DispatchRequest(context.Background(), reqUnknown, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	logger.Log().Errorf("%v", err)
 	assert.Equal(t, err, &RequestTypeNotFoundError{
 		reqId:   "req_unknown",
@@ -588,7 +588,7 @@ func TestFallbackDispatchWithSLOFallback(t *testing.T) {
 	}
 	schedulersManager.UpdateStats(stats, nil)
 	schedulersManager.UpdateFallbackAlgoStats(stats)
-	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Nil(t, err)
 	assert.Equal(t, "default", resp.Result, "Should fallback to default node")
 	assert.Equal(t, "default", resp.SLOTag)
@@ -613,7 +613,7 @@ func TestFallbackDispatchWithSLOFallback(t *testing.T) {
 	}
 	schedulersManager.UpdateStats(stats, nil)
 	schedulersManager.UpdateFallbackAlgoStats(stats)
-	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Nil(t, err)
 	assert.Equal(t, "node_silver", resp.Result, "Should fallback to default node")
 	assert.Equal(t, "Silver", resp.SLOTag)
@@ -623,7 +623,7 @@ func TestFallbackDispatchWithSLOFallback(t *testing.T) {
 	schedulersManager.UpdateStats(stats, nil)
 	schedulersManager.UpdateFallbackAlgoStats(stats)
 
-	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err = mgr.DispatchRequest(context.Background(), reqGold, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, resp.Result, "")
 }
 
@@ -687,7 +687,7 @@ func TestFallbackDispatchWithoutSLOFallback(t *testing.T) {
 	schedulersManager.UpdateStats(stats, nil)
 	schedulersManager.UpdateFallbackAlgoStats(stats)
 	// cannot find Gold slo instance and slo don't allow fallback to silver, return empty result
-	resp, err := mgr.DispatchRequest(context.Background(), reqGold, nil, nil, "", RemoteRequestInfo{IsLocal: true})
+	resp, err := mgr.DispatchRequest(context.Background(), reqGold, nil, nil, nil, "", RemoteRequestInfo{IsLocal: true})
 	assert.Equal(t, resp.Result, "")
 }
 

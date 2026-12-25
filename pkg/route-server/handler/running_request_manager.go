@@ -83,7 +83,7 @@ func (manager *RunningRequestsManager) SetPhases(pipelineName string, phases []s
 func (manager *RunningRequestsManager) NewReqCancelCtx(reqId string, tracer trace.RequestTracer) (*ReqCancelCtx, error) {
 	manager.reqCtxMtx.Lock()
 	defer manager.reqCtxMtx.Unlock()
-	if len(manager.reqCtx) == manager.cfg.RateLimitCfg.MaxConcurrentRequests {
+	if limit := manager.maxConcurrentRequests(); limit > 0 && len(manager.reqCtx) >= limit {
 		err := errors.New("rejected due to too many requests (429)")
 		return nil, err
 	}
@@ -96,6 +96,15 @@ func (manager *RunningRequestsManager) NewReqCancelCtx(reqId string, tracer trac
 	reqRecorder.IsCancel.Store(false)
 	manager.reqCtx[reqId] = reqRecorder
 	return reqRecorder, nil
+}
+
+// maxConcurrentRequests returns the configured in-flight request limit.
+// 0 (or a missing rate-limit section) means unlimited.
+func (manager *RunningRequestsManager) maxConcurrentRequests() int {
+	if manager.cfg == nil || manager.cfg.RateLimitCfg == nil {
+		return 0
+	}
+	return manager.cfg.RateLimitCfg.MaxConcurrentRequests
 }
 
 func (manager *RunningRequestsManager) GetReqCancelCtx(reqId string) *ReqCancelCtx {
@@ -228,8 +237,8 @@ func (manager *RunningRequestsManager) HandleRunningDetails(ctx *gin.Context) {
 		}
 		req.cancellerMtx.Lock()
 		for _, phaseNames := range manager.phasesName {
-			for phaseId, _ := range phaseNames {
-				manager.getPhaseDetails(req, phaseId, reqDetails, timestamp)
+			for phaseId := range phaseNames {
+				manager.getPhaseDetails(req, phaseId, &reqDetails, timestamp)
 			}
 		}
 		req.cancellerMtx.Unlock()
@@ -240,7 +249,7 @@ func (manager *RunningRequestsManager) HandleRunningDetails(ctx *gin.Context) {
 	return
 }
 
-func (manager *RunningRequestsManager) getPhaseDetails(req *ReqCancelCtx, phaseId string, reqDetails cluster.RequestDetails, timestamp int64) {
+func (manager *RunningRequestsManager) getPhaseDetails(req *ReqCancelCtx, phaseId string, reqDetails *cluster.RequestDetails, timestamp int64) {
 	phase, exist := req.phaseInfo[phaseId]
 	if !exist {
 		reqDetails.WaitingPhases = append(reqDetails.WaitingPhases, phaseId)

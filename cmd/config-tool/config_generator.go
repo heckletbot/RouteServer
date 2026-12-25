@@ -48,6 +48,7 @@ var (
 	PrefillAddrs               string
 	StaticInfos                string
 	DecodeAddrs                string
+	SidecarDecodeEndpoint      string
 	MoeAddrs                   string
 	EtcdEndpoints              string
 	EtcdAutoSyncSecond         string
@@ -114,14 +115,13 @@ func mainProc(parseFlag bool) bool {
 	}
 
 	cfg.InstanceManagerCfg.RouteTable.InstanceRoutes = make(map[string]config.Route)
-	if !instances(cfg) {
+	if !generateServerInferMode(cfg) || !instances(cfg) {
 		return false
 	}
 
 	applyHybridModeConfig(cfg)
 
-	if !generateServerInferMode(cfg) ||
-		!generateMetricsCfg(cfg) ||
+	if !generateMetricsCfg(cfg) ||
 		!generateRequiredRoles(cfg) ||
 		!generateProbeReadiness(cfg) ||
 		!remoteSchedule(cfg) {
@@ -496,6 +496,21 @@ func generateServerInferMode(cfg *config.Config) bool {
 		return false
 	}
 	cfg.ServerConfig.InferMode = InferMode
+	if InferMode != constant.PDSidecarMode {
+		cfg.ServerConfig.Sidecar = config.SidecarConfig{}
+		return true
+	}
+	if InferModuleVersion != string(constant.InferTypePipeline) {
+		fmt.Printf("Error: %s requires --infer-module-version pipeline\n", InferMode)
+		return false
+	}
+	if SidecarDecodeEndpoint != "" {
+		cfg.ServerConfig.Sidecar.DecodeEndpoint = SidecarDecodeEndpoint
+	}
+	if err := cfg.ServerConfig.Sidecar.ApplyDefaultsAndValidate(); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return false
+	}
 	return true
 }
 
@@ -522,8 +537,10 @@ func generateRequiredRoles(cfg *config.Config) bool {
 		requiredRoles = []string{constant.Prefill, constant.Decode, constant.MOE}
 	} else if InferMode == constant.EPDMode || InferMode == constant.EPDStreamMode {
 		requiredRoles = []string{constant.Encode, constant.Prefill, constant.Decode}
-	} else if InferMode == constant.HybridMode {
+	} else if InferMode == constant.HybridMode || InferMode == constant.HybridEPPMode {
 		requiredRoles = []string{constant.Decode}
+	} else if InferMode == constant.PDEPPMode {
+		requiredRoles = []string{constant.Prefill, constant.Decode}
 	}
 	cfg.InstanceManagerCfg.RequiredRoles = requiredRoles
 	return true
@@ -651,15 +668,24 @@ func instances(cfg *config.Config) (success bool) {
 	if !encodeInstances(cfg) {
 		return false
 	}
-	if len(PrefillAddrs) == 0 && len(DecodeAddrs) == 0 {
+	decodeAddrs := DecodeAddrs
+	sidecar := InferMode == constant.PDSidecarMode
+	if sidecar && decodeAddrs == "" {
+		decodeAddrs = cfg.ServerConfig.Sidecar.DecodeEndpoint
+	}
+	if PrefillAddrs == "" && decodeAddrs == "" {
 		return true
 	}
-	prefillAddresses, err := parseNamedInstances(PrefillAddrs, constant.Prefill)
-	if err != nil {
-		fmt.Printf("Error: invalid prefill addr, err = %v\n", err)
-		return false
+	var prefillAddresses map[string]map[string]string
+	if !sidecar || PrefillAddrs != "" || cfg.InstanceManagerCfg.K8sSource == nil || !cfg.InstanceManagerCfg.K8sSource.Enabled {
+		var err error
+		prefillAddresses, err = parseNamedInstances(PrefillAddrs, constant.Prefill)
+		if err != nil {
+			fmt.Printf("Error: invalid prefill addr, err = %v\n", err)
+			return false
+		}
 	}
-	decodeAddresses, err := parseNamedInstances(DecodeAddrs, constant.Decode)
+	decodeAddresses, err := parseNamedInstances(decodeAddrs, constant.Decode)
 	if err != nil {
 		fmt.Printf("Error: invalid decode addr, err = %v\n", err)
 		return false
@@ -691,11 +717,19 @@ func instances(cfg *config.Config) (success bool) {
 		}
 	}
 
+	if sidecar && len(decodeAddresses) != 1 {
+		fmt.Println("Error: PD-Sidecar requires exactly one local decode instance")
+		return false
+	}
 	for instanceName, instance := range decodeAddresses {
 		for tag, addr := range instance {
 			ip, port, err := parseAddr(addr)
 			if err != nil {
 				fmt.Printf("Error: invalid addr for decode addr, err = %v\n", err)
+				return false
+			}
+			if sidecar && net.JoinHostPort(ip, strconv.Itoa(port)) != cfg.ServerConfig.Sidecar.DecodeEndpoint {
+				fmt.Println("Error: decode instance must match server.sidecar.decode-endpoint for PD-Sidecar")
 				return false
 			}
 			staticInfos := make(map[string]string)
@@ -951,6 +985,7 @@ func parseArgs() {
 	flag.StringVar(&IsCandidate, "candidate", "true", "whether to config this rs role to candidate (hence can become leader)")
 	flag.StringVar(&Mode, "mode", "", "decide the cluster mode of the route server")
 	flag.StringVar(&InferMode, "infer-mode", "PD", "infer deploy mode")
+	flag.StringVar(&SidecarDecodeEndpoint, "sidecar-decode-endpoint", "", "local decode endpoint for PD-Sidecar (default: inherit template)")
 	flag.StringVar(&InferModuleVersion, "infer-module-version", "pipeline", "infer orchestration module version")
 	flag.StringVar(&ReadinessCfg, "readiness-cfg", "", "readiness config, role least instance num, eg: prefill:1#decode:2#moe:3")
 	flag.StringVar(&ClusterNamespace, "cluster-namespace", "", "namespace for cluster mode, defaults to POD_NAMESPACE env if empty")

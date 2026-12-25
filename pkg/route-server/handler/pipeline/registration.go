@@ -38,6 +38,9 @@ var (
 		newLayerWiseMetaServerErrorPhase,
 		newLayerWiseMetaServerSuccessPhase,
 		newVllmAscendFailPhase,
+		NewEPPReportPhase,
+		newSidecarRoutingPhase,
+		NewStreamLoopPhase,
 	}
 )
 

@@ -1,0 +1,56 @@
+# EPP pipeline for GIE (Gateway API Inference Extension) integration.
+infer_modes:
+  - PD-EPP
+description: EPP pipeline for GIE integration, schedule only, no execute.
+pipeline_cfg:
+  api_endpoints: []
+  phases:
+    - name: prefill_schedule
+      type: Schedule
+      span_name: prefill_stage
+      stage_name: Prefill
+      schedule_params:
+        instance_type: prefill
+        skip_policy: no_skip
+        request_load:
+          - usage
+          - text
+          - bytes
+    - name: decode_schedule
+      type: Schedule
+      span_name: decode_stage
+      stage_name: Decode
+      schedule_params:
+        instance_type: decode
+        request_load:
+          - usage
+          - text
+          - bytes
+      dependsOn:
+        - prefill_schedule
+    - name: epp_report
+      type: EPPReport
+      span_name: report_stage
+      config:
+        header_mappings:
+          - instance_type: decode
+            header_key: x-gateway-destination-endpoint
+          - instance_type: prefill
+            header_key: x-prefiller-host-port
+      dependsOn:
+        - decode_schedule
+    # Keep the pipeline (and therefore the running-request slot) alive for the
+    # whole request: it holds the ext-proc stream open and accounts response-side
+    # events. Envoy must forward response headers/body for this to span the real
+    # request; without that the stream closes right after the decision.
+    - name: stream_loop
+      type: StreamLoop
+      span_name: stream_loop_stage
+      dependsOn:
+        - epp_report
+  success_phase:
+    name: epp_success
+    type: default_success
+  error_phase:
+    name: epp_failure
+    type: default_fail

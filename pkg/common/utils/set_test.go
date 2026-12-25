@@ -18,6 +18,8 @@ package utils
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestHasKeyDifference(t *testing.T) {
@@ -73,4 +75,26 @@ func TestHasKeyDifference(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSliceToMap(t *testing.T) {
+	// nil slice -> nil map: "no restriction".
+	assert.Nil(t, SliceToMap[string](nil))
+
+	// empty non-nil slice -> empty non-nil map: "nothing allowed".
+	empty := SliceToMap([]string{})
+	assert.NotNil(t, empty)
+	assert.Empty(t, empty)
+
+	allow := SliceToMap([]string{"decode-1", "decode-2"})
+	assert.Len(t, allow, 2)
+	_, ok := allow["decode-1"]
+	assert.True(t, ok)
+	assert.Nil(t, allow["decode-1"], "values are nil: membership is the only signal")
+
+	// Key set works for any comparable element type.
+	ids := SliceToMap([]int{7, 8})
+	assert.Len(t, ids, 2)
+	_, ok = ids[8]
+	assert.True(t, ok)
 }

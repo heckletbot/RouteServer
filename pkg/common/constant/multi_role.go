@@ -66,6 +66,9 @@ var ValidInferModeMap = map[string]interface{}{
 	LayerwiseMMMode:  nil,
 	MetaServerMode:   nil,
 	MetaServerMMMode: nil,
+	PDEPPMode:        nil,
+	PDSidecarMode:    nil,
+	HybridEPPMode:    nil,
 }
 
 var StageChain = map[string][]string{

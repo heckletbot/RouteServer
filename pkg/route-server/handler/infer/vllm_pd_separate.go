@@ -388,7 +388,7 @@ func (i *VllmPDSeparateInfer) sendEncoderReq(ctx *gin.Context, generateReq *requ
 	targetEncodeId := inferMsg.GetInstance(constant.Encode)
 	if targetEncodeId == "" {
 		var skipped bool
-		scheduleRes, err := i.schedulerMgr.DispatchRequest(ctx.Request.Context(), generateReq, nil, tracer.Tracer, "", scheduler.RemoteRequestInfo{IsLocal: true})
+		scheduleRes, err := i.schedulerMgr.DispatchRequest(ctx.Request.Context(), generateReq, nil, nil, tracer.Tracer, "", scheduler.RemoteRequestInfo{IsLocal: true})
 		if err != nil {
 			rsErr = errs.NewRSMaError(errs.InternalErr.BuildArgs(
 				fmt.Sprintf("fail to schedule encode instances: %v", err)), constant.StageEncode)
@@ -453,7 +453,7 @@ func (i *VllmPDSeparateInfer) sendPrefillReq(ctx *gin.Context, generateReq *requ
 	if targetPrefillId == "" {
 		var skipped bool
 		previousEncodeId := inferMsg.GetInstance(constant.Encode)
-		scheduleRes, err := i.schedulerMgr.DispatchRequest(ctx.Request.Context(), generateReq, nil, tracer.Tracer, previousEncodeId, scheduler.RemoteRequestInfo{IsLocal: true})
+		scheduleRes, err := i.schedulerMgr.DispatchRequest(ctx.Request.Context(), generateReq, nil, nil, tracer.Tracer, previousEncodeId, scheduler.RemoteRequestInfo{IsLocal: true})
 		if err != nil {
 			rsErr = errs.NewRSMaError(errs.InternalErr.BuildArgs(
 				fmt.Sprintf("fail to schedule prefill instances: %v", err)), constant.StagePrefill)
@@ -667,7 +667,7 @@ func (i *VllmPDSeparateInfer) sendDecodeReq(ctx *gin.Context, generateReq *reque
 	targetDecodeId := inferMsg.GetInstance(constant.Decode)
 	if targetDecodeId == "" {
 		var skipped bool
-		scheduleRes, err := i.schedulerMgr.DispatchRequest(ctx.Request.Context(), generateReq, nil, tracer.Tracer, prefillId, scheduler.RemoteRequestInfo{IsLocal: true})
+		scheduleRes, err := i.schedulerMgr.DispatchRequest(ctx.Request.Context(), generateReq, nil, nil, tracer.Tracer, prefillId, scheduler.RemoteRequestInfo{IsLocal: true})
 		if err != nil {
 			rsErr = errs.NewRSMaError(errs.InternalErr.BuildArgs(
 				fmt.Sprintf("fail to schedule decode instances: %v", err)), constant.StageDecode)

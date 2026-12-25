@@ -160,6 +160,25 @@ func RunServerLoop(cfg *commoncfg.Config, managers *Managers) error {
 		return err
 	}
 
+	grpcCtx, grpcCancel := context.WithCancel(context.Background())
+	defer grpcCancel()
+	if cfg.ServerConfig.GrpcServer != nil && cfg.ServerConfig.GrpcServer.Enabled {
+		grpcAddr := fmt.Sprintf("%s:%d", cfg.ServerConfig.Addr, cfg.ServerConfig.GrpcServer.Port)
+		eppInfer, ok := handlers[cfg.ServerConfig.InferMode].(*pipeline.PipelineInfer)
+		if !ok || eppInfer == nil {
+			return fmt.Errorf("pipeline handler for infer mode [%s] not found, cannot start gRPC ext-proc server",
+				cfg.ServerConfig.InferMode)
+		}
+		eppHandler := NewExtProcHandler(eppInfer, &cfg.ServerConfig)
+		gracefulStopTimeout := time.Duration(commoncfg.DefaultGrpcGracefulStopTimeoutMs) * time.Millisecond
+		if cfg.ServerConfig.GrpcServer.GracefulStopTimeoutMs > 0 {
+			gracefulStopTimeout = time.Duration(cfg.ServerConfig.GrpcServer.GracefulStopTimeoutMs) * time.Millisecond
+		}
+		if err := startGrpcExtProcServer(grpcCtx, grpcAddr, eppHandler, probeHandler, gracefulStopTimeout); err != nil {
+			return fmt.Errorf("failed to start gRPC ext-proc server: %v", err)
+		}
+	}
+
 	// If server is configured with TLS, start with TLS listener; otherwise use plain HTTP
 	if server.TLSConfig != nil {
 		addr := fmt.Sprintf("%s:%s", cfg.ServerConfig.Addr, cfg.ServerConfig.HttpPort)

@@ -972,6 +972,17 @@ func (cs *ConfigMapClusterService) IsWorkerAlive(peerName string) (bool, error) 
 	return exists, nil
 }
 
+// ApplyInstanceChanges reports that dynamic instance writes are not supported
+// in configmap mode: the topology ConfigMap is owned by the operator, and
+// HandleNewInstance already returns ErrPeerManagementNotSupported. Discovery
+// therefore cannot be transparent in this mode and the source keeps retrying.
+func (cs *ConfigMapClusterService) ApplyInstanceChanges(added map[string]*config.Route, removed []string, reason string) error {
+	if len(added) == 0 && len(removed) == 0 {
+		return nil
+	}
+	return cluster.ErrPeerManagementNotSupported
+}
+
 // Topology-driven mode: HTTP join/leave APIs are unsupported (design §4, §8.3).
 func (cs *ConfigMapClusterService) HandleNewPeer(peer *utils.Peer) error {
 	return cluster.ErrPeerManagementNotSupported

@@ -33,8 +33,13 @@ type ScheduleAlgorithm interface {
 	// GetUpdateInterval Interval needed for updating the worker status, in milliseconds. The value -1 indicates that the worker status does not need to be updated for this algorithm. The minimum value is 10 ms.
 	GetUpdateInterval() int64
 	// DispatchRequest Scheduling interface, which should return a single optimal candidate worker.
+	//
+	// insBlackMap lists instances to avoid (nil = none). insAllowMap, when non-nil,
+	// restricts candidates to those instances (empty = nothing allowed). An
+	// instance is a valid candidate only if it is not blacklisted AND is inside
+	// insAllowMap.
 	DispatchRequest(request utils.GenerateRequest,
-		params map[string]string, insBlackMap map[string]interface{}) (string, bool, error)
+		params map[string]string, insBlackMap, insAllowMap map[string]interface{}) (string, bool, error)
 	OnRequestEvent(event *utils.RequestEventMsg)
 	ClearLoad()
 	ReportLoads(includeRequests bool, includeUnavailable bool) *AllInstanceLoads
@@ -65,4 +70,24 @@ type InstanceLoadInfo struct {
 type RequestLoadInfo struct {
 	LoadVal float64 `json:"load"`
 	Desc    string  `json:"desc"`
+}
+
+// SkipCandidate reports whether an instance must not be picked for the current
+// request. An instance is skipped when it is blacklisted, or when insAllowMap is
+// present and the instance is outside of it.
+//
+// insAllowMap == nil means "no restriction"; an empty (non-nil) map means
+// "nothing is allowed", so every candidate is skipped.
+func SkipCandidate(id string, insBlackMap, insAllowMap map[string]interface{}) bool {
+	if insBlackMap != nil {
+		if _, blocked := insBlackMap[id]; blocked {
+			return true
+		}
+	}
+	if insAllowMap != nil {
+		if _, allowed := insAllowMap[id]; !allowed {
+			return true
+		}
+	}
+	return false
 }

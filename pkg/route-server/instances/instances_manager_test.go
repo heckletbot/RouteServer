@@ -1649,6 +1649,20 @@ func (m *MockClusterService) PersistInstanceFailures(failures map[string]*utils.
 	return nil
 }
 
+// ApplyInstanceChanges mirrors the real ClusterService: broadcast locally
+// discovered instances to every applier without persisting them.
+func (m *MockClusterService) ApplyInstanceChanges(added map[string]*config.Route, removed []string, reason string) error {
+	for _, applier := range m.appliers {
+		if len(added) > 0 {
+			applier.OnAddInstance(added, reason)
+		}
+		if len(removed) > 0 {
+			applier.OnRemoveInstance(removed, reason)
+		}
+	}
+	return nil
+}
+
 func (m *MockClusterService) RegisterStateApplier(applier cluster.StateApplier) {
 	m.appliers = append(m.appliers, applier)
 }
@@ -1901,6 +1915,47 @@ func TestInstanceManager_GetAvailable(t *testing.T) {
 
 	avail := m.GetAvailable()
 	assert.Equal(t, 1, len(avail[constant.Prefill]))
+}
+
+// TestInstanceManager_GetInstanceIDsByEndpoints tests mapping an endpoint list
+// (e.g. a gateway endpoint-subset hint) to instance ids of one role.
+func TestInstanceManager_GetInstanceIDsByEndpoints(t *testing.T) {
+	m := &InstanceManager{available: make(map[string]map[string]*client.Instance)}
+	m.available[constant.Decode] = map[string]*client.Instance{
+		"decode-1": {ID: "decode-1", IP: "10.0.1.15", Port: 8080},
+		"decode-2": {ID: "decode-2", IP: "10.0.1.16", Port: 8080},
+		"decode-3": {ID: "decode-3", IP: "10.0.1.17", Port: 8080},
+		"decode-4": nil,
+	}
+	m.available[constant.Prefill] = map[string]*client.Instance{
+		"prefill-1": {ID: "prefill-1", IP: "10.0.1.15", Port: 8080},
+	}
+
+	ids := m.GetInstanceIDsByEndpoints(constant.Decode, []string{"10.0.1.15:8080", "10.0.1.17:8080"})
+	assert.ElementsMatch(t, []string{"decode-1", "decode-3"}, ids)
+
+	// role scoping: the prefill instance on the same endpoint is not returned.
+	assert.Empty(t, m.GetInstanceIDsByEndpoints(constant.Prefill, []string{"10.0.1.16:8080"}))
+
+	// no match -> non-nil empty slice ("nothing allowed", not "no restriction").
+	noMatch := m.GetInstanceIDsByEndpoints(constant.Decode, []string{"10.0.1.99:8080"})
+	assert.NotNil(t, noMatch)
+	assert.Empty(t, noMatch)
+
+	// empty hint -> empty result without touching the map.
+	assert.Empty(t, m.GetInstanceIDsByEndpoints(constant.Decode, nil))
+}
+
+func TestPickRandomAvailable(t *testing.T) {
+	manager := &InstanceManager{available: map[string]map[string]*client.Instance{
+		constant.Decode:  {"d1": {IP: "10.0.0.1", Port: 8000}, "d2": {IP: "10.0.0.2", Port: 8000}, "removed": nil},
+		constant.Prefill: {"p": {IP: "10.0.0.3", Port: 8000}},
+	}}
+	assert.Contains(t, []string{"d1", "d2"}, manager.PickRandomAvailable(constant.Decode, nil))
+	assert.Equal(t, "d2", manager.PickRandomAvailable(constant.Decode, []string{"10.0.0.2:8000", "10.0.0.3:8000"}))
+	assert.Empty(t, manager.PickRandomAvailable(constant.Decode, []string{}))
+	assert.Empty(t, manager.PickRandomAvailable(constant.Decode, []string{"10.0.0.9:8000"}))
+	assert.Empty(t, manager.PickRandomAvailable(constant.Encode, nil))
 }
 
 // TestInstanceManager_GetHealthStatsUpdater test GetHealthStatsUpdater

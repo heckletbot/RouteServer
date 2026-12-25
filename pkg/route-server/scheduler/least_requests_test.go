@@ -99,7 +99,7 @@ func TestLeastRequests_SingleNode(t *testing.T) {
 	assert.Equal(t, int64(2), lr.instBatchSize["node1"])
 
 	req := &TestLeastTotalLoadReq{reqId: "req_1", promptLen: 256}
-	res, skipped, err := lr.DispatchRequest(req, nil, nil)
+	res, skipped, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.False(t, skipped)
 	assert.Equal(t, "node1", res)
@@ -117,7 +117,7 @@ func TestLeastRequests_LeastRequestCount(t *testing.T) {
 	lrInitLoads(lr)
 
 	req := &TestLeastTotalLoadReq{reqId: "req_6", promptLen: 128}
-	res, skipped, err := lr.DispatchRequest(req, nil, nil)
+	res, skipped, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.False(t, skipped)
 	assert.Equal(t, "node2", res)
@@ -146,7 +146,7 @@ func TestLeastRequests_OldestFirstTieBreak(t *testing.T) {
 	lr.reqDispatchInfo = make(map[string]*lrRequestInfo)
 
 	req := &TestLeastTotalLoadReq{reqId: "req_1", promptLen: 128}
-	res, skipped, err := lr.DispatchRequest(req, nil, nil)
+	res, skipped, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.False(t, skipped)
 	assert.Equal(t, "node1", res)
@@ -175,7 +175,7 @@ func TestLeastRequests_NewInstancePriority(t *testing.T) {
 	lr.reqDispatchInfo = make(map[string]*lrRequestInfo)
 
 	req := &TestLeastTotalLoadReq{reqId: "req_1", promptLen: 128}
-	res, _, err := lr.DispatchRequest(req, nil, nil)
+	res, _, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.Equal(t, "node2", res)
 }
@@ -192,7 +192,7 @@ func TestLeastRequests_Blacklist(t *testing.T) {
 
 	blacklist := map[string]interface{}{"node2": struct{}{}}
 	req := &TestLeastTotalLoadReq{reqId: "req_6", promptLen: 128}
-	res, skipped, err := lr.DispatchRequest(req, nil, blacklist)
+	res, skipped, err := lr.DispatchRequest(req, nil, blacklist, nil)
 	assert.NoError(t, err)
 	assert.True(t, skipped)
 	assert.Equal(t, "node3", res)
@@ -214,7 +214,7 @@ func TestLeastRequests_AllBlacklisted(t *testing.T) {
 		"node3": struct{}{},
 	}
 	req := &TestLeastTotalLoadReq{reqId: "req_1", promptLen: 128}
-	res, skipped, err := lr.DispatchRequest(req, nil, blacklist)
+	res, skipped, err := lr.DispatchRequest(req, nil, blacklist, nil)
 	assert.NoError(t, err)
 	assert.True(t, skipped)
 	assert.Empty(t, res)
@@ -226,7 +226,7 @@ func TestLeastRequests_NoAvailableInstances(t *testing.T) {
 	assert.NoError(t, err)
 
 	req := &TestLeastTotalLoadReq{reqId: "req_1", promptLen: 128}
-	res, skipped, err := lr.DispatchRequest(req, nil, nil)
+	res, skipped, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.False(t, skipped)
 	assert.Empty(t, res)
@@ -336,7 +336,7 @@ func TestLeastRequests_AddNode(t *testing.T) {
 	assert.False(t, hasLastTime)
 
 	req := &TestLeastTotalLoadReq{reqId: "req_6", promptLen: 128}
-	res, _, err := lr.DispatchRequest(req, nil, nil)
+	res, _, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.Equal(t, "node4", res)
 }
@@ -359,7 +359,7 @@ func TestLeastRequests_RemoveNode(t *testing.T) {
 	assert.False(t, exists)
 
 	req := &TestLeastTotalLoadReq{reqId: "req_6", promptLen: 128}
-	res, _, err := lr.DispatchRequest(req, nil, nil)
+	res, _, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.Equal(t, "node2", res)
 }
@@ -430,7 +430,7 @@ func TestLeastRequests_ClearLoadAndDispatch(t *testing.T) {
 
 	lr.ClearLoad()
 	req := &TestLeastTotalLoadReq{reqId: "req_1", promptLen: 1024}
-	res, _, err := lr.DispatchRequest(req, nil, nil)
+	res, _, err := lr.DispatchRequest(req, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, res)
 
@@ -526,7 +526,7 @@ func TestLeastRequests_ConcurrentReq(t *testing.T) {
 		}
 		go func() {
 			defer wg.Done()
-			lr.DispatchRequest(req, nil, nil)
+			lr.DispatchRequest(req, nil, nil, nil)
 			event := &utils.RequestEventMsg{
 				Request:        utils.WrapRequest(req, false),
 				TargetInstance: "",
@@ -595,14 +595,14 @@ func TestLeastRequests_DispatchUpdatesLastAssignedTime(t *testing.T) {
 	assert.NoError(t, err)
 
 	req1 := &TestLeastTotalLoadReq{reqId: "req_1", promptLen: 100}
-	res1, _, err := lr.DispatchRequest(req1, nil, nil)
+	res1, _, err := lr.DispatchRequest(req1, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, res1)
 	firstTime := lr.instLastAssignedTime[res1]
 	assert.Greater(t, firstTime, int64(0))
 
 	req2 := &TestLeastTotalLoadReq{reqId: "req_2", promptLen: 100}
-	res2, _, err := lr.DispatchRequest(req2, nil, nil)
+	res2, _, err := lr.DispatchRequest(req2, nil, nil, nil)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, res2)
 	if res2 == res1 {

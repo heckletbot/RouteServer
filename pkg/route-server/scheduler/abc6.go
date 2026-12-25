@@ -540,7 +540,8 @@ func reduceLoads(loads []int64, reqLen int64, sortLoadType int) {
 }
 
 // DispatchRequest Dispatches request
-func (a *ABC6) DispatchRequest(request utils.GenerateRequest, params map[string]string, insBlackMap map[string]interface{}) (string, bool, error) {
+func (a *ABC6) DispatchRequest(request utils.GenerateRequest, params map[string]string,
+	insBlackMap, insAllowMap map[string]interface{}) (string, bool, error) {
 	if a.workerNum.Load() == 0 {
 		return "", false, nil
 	}
@@ -548,12 +549,9 @@ func (a *ABC6) DispatchRequest(request utils.GenerateRequest, params map[string]
 	sortedWorkers, loadType := a.getSortedWorkersByLoad()
 	skipped := false
 	for idx := 0; idx < len(sortedWorkers); idx++ {
-		if insBlackMap != nil {
-			_, exist := insBlackMap[sortedWorkers[idx].instId]
-			if exist {
-				skipped = true
-				continue
-			}
+		if scheduler.SkipCandidate(sortedWorkers[idx].instId, insBlackMap, insAllowMap) {
+			skipped = true
+			continue
 		}
 		a.addLoads(sortedWorkers[idx].instId, request, loadType)
 		return sortedWorkers[idx].instId, skipped, nil

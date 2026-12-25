@@ -17,6 +17,7 @@
 package server
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net/http"
@@ -40,6 +41,7 @@ import (
 	metrics_collector "route-server/pkg/metrics-collector"
 	metrics_logger "route-server/pkg/metrics-collector/logger"
 	"route-server/pkg/route-server/apc"
+	"route-server/pkg/route-server/discovery"
 	"route-server/pkg/route-server/handler"
 	"route-server/pkg/route-server/handler/infer"
 	"route-server/pkg/route-server/handler/pipeline"
@@ -64,12 +66,19 @@ type Managers struct {
 	clusterService         cluster.ClusterService
 	workerHealthChecker    *cluster.WorkerHealthChecker
 	instanceManager        instances.Manager
+	instanceDiscovery      *discovery.Discovery
 	schedulerManager       scheduler.Manager
 	messageCenter          utils.MessageCenter
 	apcManager             *apc.Manager // New: independent APC manager
 }
 
 func (m *Managers) Close() {
+	// Stop the local instance source first: it feeds the cluster service, which
+	// broadcasts to the appliers stopped below.
+	if m.instanceDiscovery != nil {
+		m.instanceDiscovery.Stop()
+	}
+
 	if m.schedulerManager != nil {
 		m.schedulerManager.Close()
 	}
@@ -250,6 +259,21 @@ func (a *App) initManagers() (*Managers, error) {
 
 	probeHandler := NewProbeHandler(clusterService, instanceManager, options.GetConfig())
 
+	// Instance discovery is an independent service: it observes InferencePool +
+	// Pod and feeds ClusterService, which broadcasts the changes to every
+	// StateApplier. It starts after the cluster state is restored so the first
+	// restore cannot wipe discovered instances.
+	if srcCfg := options.GetConfig().InstanceManagerCfg.K8sSource; srcCfg != nil && srcCfg.Enabled {
+		instanceDiscovery, err := discovery.New(srcCfg, clusterService)
+		if err != nil {
+			return managers, fmt.Errorf("fail to create instance discovery, err = %v", err)
+		}
+		if err := instanceDiscovery.Start(context.Background()); err != nil {
+			return managers, fmt.Errorf("fail to start instance discovery, err = %v", err)
+		}
+		managers.instanceDiscovery = instanceDiscovery
+	}
+
 	managers.adminHandler = adminHandler
 	managers.clusterService = clusterService
 	managers.messageCenter = messageCenter
@@ -278,6 +302,14 @@ func NewInference(instanceMgr instances.Manager, schedulerMgr scheduler.Manager,
 		return nil, err
 	}
 
+	if cfg.InferMode == constant.PDSidecarMode {
+		if inferModuleType != constant.InferTypePipeline {
+			return nil, fmt.Errorf("%s requires inference-module-type: pipeline", cfg.InferMode)
+		}
+		if err := cfg.Sidecar.ApplyDefaultsAndValidate(); err != nil {
+			return nil, err
+		}
+	}
 	handlers := make(map[string]utils2.Inference)
 
 	switch inferModuleType {

@@ -127,6 +127,9 @@ func (s *SchedulePhase) Init(phaseCfg *common_infer.PhaseConfig) error {
 }
 
 func (s *SchedulePhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.RSError) {
+	if ctx.shouldScheduleRandomly() {
+		return s.scheduleRandomly(ctx)
+	}
 	if ctx.ServerCfg.InferMode == constant.LayerwiseMMMode && s.targetInstanceType == constant.Decode {
 		flag := ctx.WaitForKVTransferSend(s.ReqTimeoutMS)
 		if !flag {
@@ -165,13 +168,32 @@ func (s *SchedulePhase) ExecutePhase(ctx *PipelineContext) (rsError *errs.RSErro
 	}
 
 	if instanceId == "" {
-		rsError = errs.NewRSMaError(errs.ServiceUnavailableErr.BuildArgs(s.RelateInstanceType(),
-			fmt.Sprintf("fail to schedule [%s] request, reason: no instance returned by scheduler", s.targetInstanceType)),
-			s.StageName())
-		return rsError
+		return s.noAvailableInstanceError()
 	}
 
 	return nil
+}
+
+func (s *SchedulePhase) scheduleRandomly(ctx *PipelineContext) *errs.RSError {
+	role := s.targetInstanceType
+	msg := ctx.RequestContext.InferMsg
+	var endpoints []string
+	if role == constant.Decode {
+		// The gateway routes to Decode. Prefill is handed to the sidecar.
+		endpoints, _ = utils.SubsetEndpointsFromMetadata(ctx.Metadata())
+	}
+	id := ctx.InferManager.InstanceMgr.PickRandomAvailable(role, endpoints)
+	if id == "" {
+		return s.noAvailableInstanceError()
+	}
+	msg.SetInstance(role, id)
+	return nil
+}
+
+func (s *SchedulePhase) noAvailableInstanceError() *errs.RSError {
+	return errs.NewRSMaError(errs.ServiceUnavailableErr.BuildArgs(s.targetInstanceType,
+		fmt.Sprintf("fail to schedule [%s] request, reason: no instance returned by scheduler", s.targetInstanceType)),
+		s.StageName())
 }
 
 func (s *SchedulePhase) RelateInstanceType() string {
@@ -230,8 +252,22 @@ func ScheduleInstanceRequest(ctx *PipelineContext, instanceType string, stageNam
 		}
 	}()
 
+	// get gie endpoint subset to limit candidate instance
+	var allowMap map[string]interface{}
+	if endpoints, present := utils.SubsetEndpointsFromMetadata(ctx.Metadata()); present {
+		ids := make([]string, 0, len(endpoints))
+		if ctx.InferManager.InstanceMgr != nil {
+			ids = ctx.InferManager.InstanceMgr.GetInstanceIDsByEndpoints(instanceType, endpoints)
+			if len(ids) == 0 {
+				logger.Log().Warnf("endpoint subset hint matches no available [%s] instance, hint=%v",
+					instanceType, endpoints)
+			}
+		}
+		allowMap = utils.SliceToMap(ids)
+	}
+
 	scheduleRes, err := ctx.InferManager.SchedulerMgr.
-		DispatchRequest(ctx.ClientGinCtx.Request.Context(), subCtx, nil,
+		DispatchRequest(ctx.ReqSource.Context(), subCtx, nil, allowMap,
 			ctx.GetTracer().Tracer, ctx.BlackId(instanceType), scheduler.RemoteRequestInfo{IsLocal: true})
 
 	if scheduleRes != nil {

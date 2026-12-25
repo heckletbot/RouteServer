@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -71,6 +72,8 @@ type Manager interface {
 			testSuccess bool, errDetails *errs.RSError),
 		clusterService cluster.ClusterService, pdBlacklistManager *health.PDLinkBlacklistManager)
 	GetInstanceClient(id string) (instanceclient.InstanceClient, error)
+	GetInstanceIDsByEndpoints(role string, endpoints []string) []string
+	PickRandomAvailable(role string, endpoints []string) string
 	Stop()
 	GetAllInstance() []*config.Route
 	SnapshotUnhealthyInstances()
@@ -158,6 +161,56 @@ type InstanceManager struct {
 
 	// Cluster service
 	clusterService cluster.ClusterService
+}
+
+// GetInstanceIDsByEndpoints maps an endpoint list ("ip:port", e.g. a gateway
+// endpoint-subset hint) to the ids of the available instances of the given role.
+//
+// The returned slice is never nil: an empty slice means "the hint matched no
+// instance", which callers translate into "nothing is allowed" rather than
+// "no restriction".
+func (m *InstanceManager) GetInstanceIDsByEndpoints(role string, endpoints []string) []string {
+	ids := make([]string, 0, len(endpoints))
+	if len(endpoints) == 0 {
+		return ids
+	}
+
+	wanted := utils.SliceToMap(endpoints)
+	m.routeMapMutex.RLock()
+	defer m.routeMapMutex.RUnlock()
+	for id, inst := range m.available[role] {
+		if inst == nil {
+			continue
+		}
+		if _, ok := wanted[utils.EndpointKey(inst.IP, inst.Port)]; ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// PickRandomAvailable selects uniformly among available role instances. A nil
+// subset is unrestricted, while an explicitly empty subset has no candidates.
+func (m *InstanceManager) PickRandomAvailable(role string, endpoints []string) string {
+	var ids []string
+	if endpoints != nil {
+		ids = m.GetInstanceIDsByEndpoints(role, endpoints)
+	} else {
+		m.routeMapMutex.RLock()
+		instances := m.available[role]
+		ids = make([]string, 0, len(instances))
+		for id, inst := range instances {
+			if inst != nil {
+				ids = append(ids, id)
+			}
+		}
+		m.routeMapMutex.RUnlock()
+	}
+
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[rand.IntN(len(ids))]
 }
 
 func (m *InstanceManager) GetAvailable() map[string]map[string]*client.Instance {

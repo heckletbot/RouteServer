@@ -291,3 +291,44 @@ func RewriteRequestIDDetail(c *gin.Context) string {
 
 	return fmt.Sprintf("original request id [%s] will be rewrite to [%s]", newRequestId[:idx], newRequestId)
 }
+
+// GetOrGenerateRequestIdForPipeline is the gin-free version for pipeline mode.
+// It operates directly on http.Header — the rewrite-id suffix (if any) is
+// stored back into the header's X-Request-Id, so downstream code can recover
+// it via RewriteRequestIDDetailForPipeline or by reading the header directly.
+func GetOrGenerateRequestIdForPipeline(header http.Header, isChat bool, bodyReqId string) string {
+	if header == nil {
+		return "unknown"
+	}
+	rewrite := options.GetConfig().ServerConfig.ReWriteRequestID
+	originReqId := header.Get(constant.XRequestId)
+	if originReqId == "" {
+		if rewrite && bodyReqId != "" {
+			rewriteReqId := bodyReqId + fmt.Sprintf("-%08x", rand.Uint32())
+			header.Set(constant.XRequestId, rewriteReqId)
+		} else {
+			header.Set(constant.XRequestId, fmt.Sprintf("%x", uuid.New())[0:32])
+		}
+	} else if rewrite {
+		rewriteReqId := originReqId + fmt.Sprintf("-%08x", rand.Uint32())
+		header.Set(constant.XRequestId, rewriteReqId)
+	}
+	return GetInferRequestId(&header, isChat)
+}
+
+// RewriteRequestIDDetailForPipeline reads the rewrite-id from the X-Request-Id
+// header directly (gin-free). Returns empty if no rewrite occurred.
+func RewriteRequestIDDetailForPipeline(header http.Header) string {
+	if header == nil {
+		return ""
+	}
+	newRequestId := header.Get(constant.XRequestId)
+	if newRequestId == "" {
+		return ""
+	}
+	idx := strings.LastIndexByte(newRequestId, '-')
+	if idx == -1 {
+		return ""
+	}
+	return fmt.Sprintf("original request id [%s] will be rewrite to [%s]", newRequestId[:idx], newRequestId)
+}

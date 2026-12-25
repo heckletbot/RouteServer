@@ -17,13 +17,14 @@
 package pipeline
 
 import (
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"route-server/cmd/route_server/server/options"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/gin-gonic/gin"
 
 	"route-server/pkg/common/config"
@@ -40,9 +41,8 @@ import (
 
 type PipelineContext struct {
 	IsLayerWise bool
-	// ClientGinCtx of client request
-	ClientGinCtx *gin.Context
-	ServerCfg    *config.ServerConfig
+	ReqSource   RequestSource
+	ServerCfg   *config.ServerConfig
 
 	FinishReason    string
 	FinalUsage      *openai.Usage
@@ -61,7 +61,7 @@ type PipelineContext struct {
 }
 
 type RequestContext struct {
-	MainGinCtx       *gin.Context
+	MainReqSource    RequestSource
 	reqIdMutex       sync.Mutex
 	ServingRequestId string
 	// message for skip first token in D
@@ -105,13 +105,13 @@ type RequestContext struct {
 	ginCtxMutex sync.Mutex
 }
 
-func NewRequestContext(c *gin.Context) *RequestContext {
+func NewRequestContext(src RequestSource) *RequestContext {
 	forceReuseFirstToken := &atomic.Bool{}
 	forceReuseFirstToken.Store(true)
 	return &RequestContext{
 		SubRequests:             sync.Map{},
 		RequestLoadsCount:       sync.Map{},
-		MainGinCtx:              c,
+		MainReqSource:           src,
 		IsFirstTokenFromPrefill: &atomic.Bool{},
 		ForceReuseFirstToken:    forceReuseFirstToken,
 		HasDoneWritten:          false,
@@ -120,19 +120,26 @@ func NewRequestContext(c *gin.Context) *RequestContext {
 	}
 }
 
-func NewPipelineContext(c *gin.Context, infer *PipelineInfer) *PipelineContext {
-	if c == nil || infer == nil {
+func NewPipelineContext(src RequestSource, infer *PipelineInfer) *PipelineContext {
+	if src == nil || infer == nil {
 		return nil
 	}
 	return &PipelineContext{
 		IsLayerWise:           infer.Cfg.InferMode == constant.LayerwiseMode || infer.Cfg.InferMode == constant.LayerwiseMMMode,
-		ClientGinCtx:          c,
+		ReqSource:             src,
 		ServerCfg:             infer.Cfg,
-		RequestContext:        NewRequestContext(c),
+		RequestContext:        NewRequestContext(src),
 		IsFirstTokenDone:      false,
 		FirstTokenSendChannel: make(chan struct{}),
 		InferManager:          infer,
 	}
+}
+
+func (ctx *PipelineContext) shouldScheduleRandomly() bool {
+	// infer request without body will be dispatched randomly
+	src, ok := ctx.ReqSource.(*GrpcRequestSource)
+	flag := ok && !src.HasBody
+	return flag
 }
 
 func (ctx *PipelineContext) RequestId() string {
@@ -144,11 +151,44 @@ func (ctx *PipelineContext) RequestId() string {
 			if reqCtx.ParsedRequest != nil {
 				bodyReqId = reqCtx.ParsedRequest.BodyReqId
 			}
-			reqCtx.ServingRequestId = request.GetOrGenerateRequestId(ctx.ClientGinCtx, ctx.IsChat(), bodyReqId)
+			reqCtx.ServingRequestId = request.GetOrGenerateRequestIdForPipeline(ctx.ReqSource.Header(), ctx.IsChat(), bodyReqId)
 		}
 		reqCtx.reqIdMutex.Unlock()
 	}
 	return reqCtx.ServingRequestId
+}
+
+// GinContext returns the gin context of an HTTP source, nil for other transports.
+func (rc *RequestContext) GinContext() *gin.Context {
+	if rc.MainReqSource == nil {
+		return nil
+	}
+	if src, ok := rc.MainReqSource.(GinContextSource); ok {
+		return src.GinContext()
+	}
+	return nil
+}
+
+// GrpcStream returns the ext-proc stream of an EPP source, nil for other transports.
+func (rc *RequestContext) GrpcStream() extProcPb.ExternalProcessor_ProcessServer {
+	if rc.MainReqSource == nil {
+		return nil
+	}
+	if src, ok := rc.MainReqSource.(ExtProcSource); ok {
+		return src.GrpcStream()
+	}
+	return nil
+}
+
+// Metadata returns the ext-proc metadata_context of an EPP source, nil otherwise.
+func (rc *RequestContext) Metadata() *corev3.Metadata {
+	if rc.MainReqSource == nil {
+		return nil
+	}
+	if src, ok := rc.MainReqSource.(ExtProcSource); ok {
+		return src.Metadata()
+	}
+	return nil
 }
 
 func (ctx *PipelineContext) RequestPath() string {
@@ -208,7 +248,7 @@ func (ctx *PipelineContext) SetTracer(tracer *trace.TracerWithContext) {
 func (ctx *PipelineContext) GetTracer() *trace.TracerWithContext {
 	reqCtx := ctx.RequestContext
 	if reqCtx.Tracer == nil {
-		tracer := trace.NewTracer(ctx.ClientGinCtx, ctx.InferManager.Cfg.TraceCfg, ctx.RequestId(), ctx.ClientGinCtx.Request.Header)
+		tracer := trace.NewTracer(ctx.ReqSource.Context(), ctx.InferManager.Cfg.TraceCfg, ctx.RequestId(), ctx.ReqSource.Header())
 		reqCtx.Tracer = &tracer
 	}
 	return reqCtx.Tracer
@@ -285,25 +325,32 @@ func (ctx *PipelineContext) GetGinCtxMutex() *sync.Mutex {
 	return &ctx.RequestContext.ginCtxMutex
 }
 
-// matchesRequestPath reports whether the request URL path matches the given
-// endpoint path (allowing with or without a leading slash, for backward
-// compatibility with callers that pass either form).
-func (p *PipelineContext) matchesRequestPath(endpointPath string) bool {
-	if p.RequestContext == nil || p.RequestContext.MainGinCtx == nil {
-		return false
-	}
-	path := p.RequestContext.MainGinCtx.Request.URL.Path
-	return path == endpointPath || path == strings.TrimPrefix(endpointPath, "/")
+func (ctx *PipelineContext) GinContext() *gin.Context {
+	return ctx.RequestContext.GinContext()
+}
+
+func (ctx *PipelineContext) GrpcStream() extProcPb.ExternalProcessor_ProcessServer {
+	return ctx.RequestContext.GrpcStream()
+}
+
+// Metadata is the request's ext-proc metadata_context, see RequestContext.Metadata.
+func (ctx *PipelineContext) Metadata() *corev3.Metadata {
+	return ctx.RequestContext.Metadata()
 }
 
 // IsChat reports whether the request targets the OpenAI chat completions endpoint.
 func (p *PipelineContext) IsChat() bool {
-	return p.matchesRequestPath(handler.ChatCompletionsPath)
+	if p.RequestContext.MainReqSource == nil {
+		return false
+	}
+	return p.RequestContext.MainReqSource.IsChat()
 }
 
-// IsMessages reports whether the request targets the Anthropic messages endpoint.
 func (p *PipelineContext) IsMessages() bool {
-	return p.matchesRequestPath(handler.MessagesPath)
+	if p.RequestContext.MainReqSource == nil {
+		return false
+	}
+	return p.RequestContext.MainReqSource.IsMessages()
 }
 
 func (ctx *PipelineContext) BlackId(instanceType string) string {

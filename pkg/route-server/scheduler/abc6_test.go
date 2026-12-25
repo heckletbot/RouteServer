@@ -236,7 +236,7 @@ func TestDispatchRequest(t *testing.T) {
 				t.Errorf("setupABC6() error = %v", err)
 			}
 
-			chosenID, skipped, _ := a.DispatchRequest(request, nil, nil)
+			chosenID, skipped, _ := a.DispatchRequest(request, nil, nil, nil)
 
 			if skipped == true {
 				t.Errorf("Dispathch Alg didn't skip any instance, bug get skipped true")
@@ -397,7 +397,7 @@ func TestUpdateClusterWithUnavailable(t *testing.T) {
 	assert.Equal(t, []int64{60, 3, 10}, a.DPLoads["worker2"])
 	assert.Equal(t, []int64{60, 5, 10}, a.DPLoads["worker3"])
 
-	chosenID, _, _ := a.DispatchRequest(request, nil, nil)
+	chosenID, _, _ := a.DispatchRequest(request, nil, nil, nil)
 	logger.Log().Infof("Dispatch to [%v]", chosenID)
 	assert.EqualValues(t, "worker1", chosenID)
 	assert.Equal(t, []int64{60, 2, 10}, a.DPLoads["worker1"])
@@ -418,7 +418,7 @@ func TestUpdateClusterWithUnavailable(t *testing.T) {
 	assert.EqualValues(t, 2, len(a.unavailable))
 	assert.Equal(t, []int64{60, 5, 10}, a.DPLoads["worker3"])
 
-	chosenID, _, _ = a.DispatchRequest(request, nil, nil)
+	chosenID, _, _ = a.DispatchRequest(request, nil, nil, nil)
 	logger.Log().Infof("Dispatch to [%v]", chosenID)
 	assert.EqualValues(t, "worker3", chosenID)
 	assert.Equal(t, []int64(nil), a.DPLoads["worker1"])
@@ -444,7 +444,7 @@ func TestUpdateClusterWithUnavailable(t *testing.T) {
 	assert.Equal(t, []int64(nil), a.DPLoads["worker2"])
 	assert.Equal(t, []int64{60, 6, 10}, a.DPLoads["worker3"])
 
-	chosenID, _, _ = a.DispatchRequest(request, nil, nil)
+	chosenID, _, _ = a.DispatchRequest(request, nil, nil, nil)
 	logger.Log().Infof("Dispatch to [%v]", chosenID)
 	assert.EqualValues(t, "worker1", chosenID)
 	assert.Equal(t, []int64{60, 3, 10}, a.DPLoads["worker1"])
@@ -865,7 +865,7 @@ func TestConcurrentUpdateAndDispatch(t *testing.T) {
 
 func concurrentReqWorker(wg *sync.WaitGroup, algo scheduler.ScheduleAlgorithm, req *mockGenerateRequest) {
 	defer wg.Done() // Mark goroutine as complete
-	algo.DispatchRequest(req, nil, nil)
+	algo.DispatchRequest(req, nil, nil, nil)
 
 	// use fixed random num to mock process time.
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))

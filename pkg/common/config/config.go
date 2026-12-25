@@ -32,12 +32,17 @@ const (
 	DefaultMaxIdleConnsPerHost = 1800
 	DefaultIdleConnTimeout     = 10
 	DefaultConnectionRetry     = 3
-	TraceTypeLog               = "log"
-	TraceTypeNone              = "none"
-	TraceTypeOtel              = "otel"
-	TraceCompose               = "compose"
-	DefaultJaegerServiceName   = "RouteServer"
-	DefaultJaegerEndpoint      = ""
+	// DefaultGrpcGracefulStopTimeoutMs is deliberately long: an ext-proc stream lives
+	// as long as the inference request it serves, and cutting it early would break a
+	// response that is already streaming to the client. It only exists so that a stuck
+	// stream cannot block shutdown forever.
+	DefaultGrpcGracefulStopTimeoutMs = 600 * 1000
+	TraceTypeLog                     = "log"
+	TraceTypeNone                    = "none"
+	TraceTypeOtel                    = "otel"
+	TraceCompose                     = "compose"
+	DefaultJaegerServiceName         = "RouteServer"
+	DefaultJaegerEndpoint            = ""
 
 	DefaultCircuitBreakerFailureRateThreshold = 0.6
 	DefaultCircuitBreakerMinRequestCount      = 10
@@ -116,6 +121,22 @@ type ServerConfig struct {
 	MaxRequestBodySizeMB             int64                 `yaml:"max-request-body-size-mb"`
 	EnableOpsAPIsOnServicePort       bool                  `yaml:"enable-ops-apis-on-service-port"`
 	AnthropicErrorTypeConfigFileName string                `yaml:"anthropic-error-type-config-file-name"`
+	GrpcServer                       *GrpcServerConfig     `yaml:"grpc-server,omitempty"`
+	Sidecar                          SidecarConfig         `yaml:"sidecar,omitempty"`
+}
+
+type GrpcServerConfig struct {
+	Enabled bool `yaml:"enabled"`
+	Port    int  `yaml:"port"`
+	// GracefulStopTimeoutMs bounds how long a shutdown waits for in-flight ext-proc
+	// streams before the server is stopped forcibly. 0 means the built-in default.
+	GracefulStopTimeoutMs int `yaml:"graceful-stop-timeout-ms"`
+	// MaxBodyResponseBytes caps how much body a single ext-proc body response
+	// carries. A non-positive value (the default) sends the whole body in one
+	// response. Setting it is only needed when request bodies can exceed the gRPC
+	// message size limit: the whole request body has to be echoed back in
+	// FULL_DUPLEX_STREAMED mode, so an oversized body has to be split.
+	MaxBodyResponseBytes int `yaml:"max-body-response-bytes"`
 }
 
 type HttpConfig struct {
@@ -175,6 +196,37 @@ type InstanceManagerCfg struct {
 	URIWhitelist       []WhitelistEntry   `yaml:"broadcast-request-whitelist"`
 	HealthCheckConfig  *HealthCheckConfig `yaml:"health-check-config,omitempty"`
 	RequiredRoles      []string           `yaml:"required-roles"`
+	// K8sSource enables watching InferencePool CRD + Pods for dynamic instance
+	// discovery. When non-nil, the K8s source replaces the static route-table.
+	K8sSource *K8sSourceConfig `yaml:"k8s-source,omitempty"`
+}
+
+// K8sSourceConfig configures dynamic instance discovery from K8s.
+type K8sSourceConfig struct {
+	// Enabled toggles K8s CRD-based instance discovery.
+	Enabled bool `yaml:"enabled"`
+	// PoolName is the InferencePool CRD name to watch.
+	PoolName string `yaml:"pool-name"`
+	// PoolNamespace is the namespace of the InferencePool (defaults to the
+	// RS pod's own namespace when empty).
+	PoolNamespace string `yaml:"pool-namespace"`
+	// Kubeconfig path; empty = in-cluster config.
+	Kubeconfig string `yaml:"kubeconfig"`
+	// ResyncPeriodMs is the informer full-resync interval (default 30000).
+	ResyncPeriodMs int `yaml:"resync-period-ms" default:"30000"`
+	// RoleLabelKey is the Pod label that carries the RS role. This is an RS
+	// convention (the GIE InferencePool spec has no role field); defaults to
+	// routeserver.io/role.
+	RoleLabelKey string `yaml:"role-label-key"`
+	// RoleDefault is the role assigned to Pods without the label; defaults to
+	// "decode". Set to "-" to skip unlabeled Pods instead (fail closed).
+	RoleDefault string `yaml:"role-default"`
+	// RoleMap maps raw label values to RS roles; empty means the built-in
+	// decode/prefill/encode projection.
+	RoleMap map[string]string `yaml:"role-map"`
+	// DebounceMs coalesces bursts of informer events into one reconcile
+	// (default 100).
+	DebounceMs int `yaml:"debounce-ms"`
 }
 
 type PassiveHealthCheckCfg struct {

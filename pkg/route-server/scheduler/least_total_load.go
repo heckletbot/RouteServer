@@ -341,7 +341,8 @@ func (l *LeastTotalLoad) compareAndSortLoads() []instCompareLoad {
 	return instCompareLoads
 }
 
-func (l *LeastTotalLoad) DispatchRequest(request utils.GenerateRequest, params map[string]string, insBlackMap map[string]interface{}) (string, bool, error) {
+func (l *LeastTotalLoad) DispatchRequest(request utils.GenerateRequest, params map[string]string,
+	insBlackMap, insAllowMap map[string]interface{}) (string, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	nodesCount := int64(len(l.instLoads))
@@ -357,12 +358,9 @@ func (l *LeastTotalLoad) DispatchRequest(request utils.GenerateRequest, params m
 	skipped := false
 	var idx int64
 	for idx = 0; idx < nodesCount; idx++ {
-		if insBlackMap != nil {
-			_, exist := insBlackMap[instCompareLoads[idx].instId]
-			if exist {
-				skipped = true
-				continue
-			}
+		if scheduler.SkipCandidate(instCompareLoads[idx].instId, insBlackMap, insAllowMap) {
+			skipped = true
+			continue
 		}
 		l.addLoad(instCompareLoads[idx].instId, request)
 		return instCompareLoads[idx].instId, skipped, nil

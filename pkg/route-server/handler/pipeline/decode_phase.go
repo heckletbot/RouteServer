@@ -112,12 +112,12 @@ func writeResToClient(res *http.Response, ctx *PipelineContext, phase Phase) (rs
 	if reqCtx.ParsedRequest.IsStream() {
 		passTokenTime := handler.GetPassTokenTime(ctx.IsChat(), ctx.IsLayerWise, reqCtx.ParsedRequest.GetMaxToken(), ctx.GetRequestCtx().IsFirstTokenFromPrefill.Load())
 		if options.GetConfig().ServerConfig.V1StreamWritingEnable {
-			usage, details, finishReason, hasDoneWritten = handler.WriteStreamResV1(ctx.GetRequestCtx().MainGinCtx, reqCtx.ParsedRequest, res,
+			usage, details, finishReason, hasDoneWritten = handler.WriteStreamResV1(ctx.GinContext(), reqCtx.ParsedRequest, res,
 				reqCtx.Tracer.Tracer, ctx.GetPerfMetrics(), instanceId, constant.StageDecode, ctx.InferManager.WorkerEventCollector,
 				passTokenTime, ctx.GetRequestCtx().IsFirstTokenFromPrefill)
 			ctx.GetRequestCtx().HasDoneWritten = hasDoneWritten
 		} else {
-			usage, details, finishReason, hasDoneWritten = handler.WriteStreamRes(ctx.GetRequestCtx().MainGinCtx, reqCtx.ParsedRequest, res,
+			usage, details, finishReason, hasDoneWritten = handler.WriteStreamRes(ctx.GinContext(), reqCtx.ParsedRequest, res,
 				reqCtx.Tracer.Tracer, ctx.GetPerfMetrics(), instanceId, constant.StageDecode, ctx.InferManager.WorkerEventCollector,
 				passTokenTime, ctx.GetRequestCtx().IsFirstTokenFromPrefill)
 			ctx.GetRequestCtx().HasDoneWritten = hasDoneWritten
@@ -127,13 +127,13 @@ func writeResToClient(res *http.Response, ctx *PipelineContext, phase Phase) (rs
 		if ctx.GetRequestCtx().IsFirstTokenFromPrefill.Load() {
 			firstTokenBody = ctx.RequestContext.ParsedRequest.GetFirstTokenBody()
 		}
-		usage, details, finishReason = handler.WriteNonStreamRes(ctx.GetRequestCtx().MainGinCtx, reqCtx.ParsedRequest, res, reqCtx.Tracer.Tracer, ctx.GetPerfMetrics(), instanceId, constant.StageDecode, ctx.IsLayerWise, ctx.IsMessages(), firstTokenBody)
+		usage, details, finishReason = handler.WriteNonStreamRes(ctx.GinContext(), reqCtx.ParsedRequest, res, reqCtx.Tracer.Tracer, ctx.GetPerfMetrics(), instanceId, constant.StageDecode, ctx.IsLayerWise, ctx.IsMessages(), firstTokenBody)
 	}
 	return
 }
 
 func writerResponseHeaders(res *http.Response, ctx *PipelineContext) {
-	rewriteReqID := ctx.ClientGinCtx.GetString(constant.RewriteRequestID)
+	rewriteReqID := ctx.ReqSource.Header().Get(constant.XRequestId)
 	for key, vals := range res.Header {
 		// if decodeRes.Header's key in resHeaderBlackSet -> filter
 		if _, ok := ctx.InferManager.ResHeaderBlackSet[key]; ok {
@@ -155,7 +155,7 @@ func writerResponseHeaders(res *http.Response, ctx *PipelineContext) {
 			continue
 		}
 		for _, val := range vals {
-			ctx.GetRequestCtx().MainGinCtx.Writer.Header().Set(key, val)
+			ctx.GinContext().Writer.Header().Set(key, val)
 		}
 	}
 }
